@@ -12,15 +12,18 @@ music and the fluid responds in colour, intensity and rhythm.
 - **Rhythm analysis** — a second, unsmoothed analyser tells kick, snare, notes
   and hats apart, sizes every hit and spots the drop after a breakdown. All
   nine modes are choreographed from those events
-- **9 mode presets** — each a complete scene (physics + trajectory + palette):
+- **10 mode presets** — each a complete scene (physics + trajectory + palette):
   Smoke (fog cannons fired by the drums) · Ink (brush strokes written on the
   beat) · Rainbow (a rainbow on the kick, a prism on the snare) · Aqua (jellyfish
   that swim on the kick) · Blink (raindrops landing on the beat) · Vortex (a
   whirlpool that winds in a new arm on every kick) · Kaleido (a mandala drawn
   ring by ring) · Comet (a meteor shower) · Pulse (rings out on the kick, in on
-  the snare)
-- **13 trajectories**: Random · Lissajous · Orbit · Sine wave · Smoke · Ink ·
+  the snare) · Mix (two or three of them at once, each in its own colours)
+- **15 trajectories**: Random (a different effect every two bars, switched on
+  the beat) · Mix · Anchors · Lissajous · Orbit · Sine wave · Smoke · Ink ·
   Rainbow · Aqua · Blink · Vortex · Kaleido · Comet · Pulse
+- **Autoplay** — changes the whole scene (mode, filter, material) on the beat,
+  every four bars and at every drop; picking a tab by hand takes over again
 - **12 post-processing filters**: CSS (Frost, Dream, Grain, Vignette), SVG
   displacement glass (Ripple, Pebbled, Diamond, Molten) and WebGL shader
   filters (fluted Reeded glass, true Halftone, ASCII, 1-bit Dither)
