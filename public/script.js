@@ -2650,7 +2650,9 @@ function paletteColor (bandIndex, baseIntensity) {
 // position and (dx,dy) is a unit vector along the curve's tangent.
 // The fluid will be pushed in that direction (so flow follows the path).
 const TRAJECTORY = {
-    RANDOM: (i, t) => {
+    // Each band at an anchor of its own, drifting a little (AUDIO.ANCHOR_WOBBLE). Called RANDOM until
+    // RANDOM became the trajectory that changes effect every two bars (see RIGS).
+    ANCHORS: (i, t) => {
         const ax = BAND_ANCHORS[i].baseX + Math.sin(t + i * 1.3) * AUDIO.ANCHOR_WOBBLE;
         const ay = BAND_ANCHORS[i].baseY + Math.cos(t * 0.9 + i * 0.7) * AUDIO.ANCHOR_WOBBLE;
         const ang = Math.random() * Math.PI * 2;
@@ -2774,7 +2776,7 @@ const TRAJECTORY = {
     },
 };
 
-let currentTrajectory = 'RANDOM';
+let currentTrajectory = 'ANCHORS';
 
 // ============================================================
 // FILTER (post-processing layer over the canvas)
@@ -2877,12 +2879,12 @@ function applyMaterial () {
 function applyAudioInputs (audio) {
     // The choreographed modes are driven by rhythm events instead of band levels. On a GPU
     // that cannot link their shaders they fall back to the code below: most to their plain
-    // versions, SMOKE, INK and RAINBOW to the stationary anchors.
+    // versions, SMOKE, INK, RAINBOW, RANDOM and MIX to the stationary anchors.
     if (RIGS[currentTrajectory] && audio.rhythm && stampsLinked) { runRig(audio); return; }
     rigCurl = 0;
 
     const t = performance.now() * 0.001; // seconds
-    const traj = TRAJECTORY[currentTrajectory] || TRAJECTORY.RANDOM;
+    const traj = TRAJECTORY[currentTrajectory] || TRAJECTORY.ANCHORS;
 
     // Loud-passage compression: pull per-splat brightness down as volume rises.
     // At volume=1 with COMPRESS=0.6 → colors are scaled by 1/(1+0.6) ≈ 0.625
@@ -3046,6 +3048,9 @@ function audioBurst (amount, audio, gain) {
 // Burst base the weight of the hits against the bed, Band threshold and Energy
 // curve gate and shape the bed, Sensitivity and Cooldown decide what counts as
 // a hit.
+//
+// RANDOM and MIX are rigs that play these: one at a time, changing every two
+// bars, or two or three at once (see playLayer).
 // ============================================================
 let rigState = null;        // the active rig's memory; rebuilt whenever the trajectory changes
 
@@ -3176,8 +3181,61 @@ function runRipples (c, list) {
     }
 }
 
+// The rigs RANDOM and MIX play (see RIGS). Those drawn round the middle of the screen go one at
+// a time in a mix; the Rainbow fills the screen, so it plays alone (RANDOM) or not at all.
+const SHOW_RIGS  = ['SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE'];
+const MIX_CENTRE = ['VORTEX', 'KALEIDO', 'PULSE', 'BLINK'];
+const MIX_AROUND = ['SMOKE', 'INK', 'COMET', 'AQUA'];
+
+// one of `list`, not one of `not`
+function pickOne (list, not = []) {
+    const l = list.filter(x => !not.includes(x));
+    return l[Math.floor(Math.random() * l.length)];
+}
+
+// True once per kick, on the frame its strength reaches that of a solid kick (a frame or two after
+// it was struck): bass notes stay below it, so counting these counts bars, not notes. `S` keeps
+// which kick was counted last.
+function solidKick (S, R) {
+    if (R.low.strength < 0.85 || S.solid === R.low.last) return false;
+    S.solid = R.low.last;
+    return true;
+}
+
+// The rhythm as a rig that starts on a kick it did not hear begin should see it: just struck, at
+// its full size. Everything else is the analyser's own.
+function retrigger (R) {
+    return Object.assign(Object.create(R), { low: Object.assign({}, R.low, { struck: true, hit: R.low.strength }) });
+}
+let rigRetrigger = false;   // set by autoplay when it changes the scene on a kick: the new rig gets that kick
+
+function newLayer (name) {
+    const p = PRESETS[name];
+    return { name, palette: p && p._palette, S: Object.assign({ name, jets: [], strokes: [], sweeps: [] }, RIGS[name].init()) };
+}
+
+// One rig played as a layer of another: with its own memory and in its own mode's colours, its
+// dye scaled by `gain` (several layers share one picture). `onKick`: it starts on the kick being
+// counted right now, and gets that kick. Returns the curl it asked for.
+function playLayer (c, layer, onKick, gain = 1) {
+    const S = c.S, R = c.R, g = c.gain, palette = { ...PALETTE };
+    c.S = layer.S; c.gain = g * gain;
+    if (onKick) c.R = retrigger(R);
+    if (layer.palette) Object.assign(PALETTE, layer.palette);
+    rigCurl = 0;
+    RIGS[layer.name].frame(c);
+    runJets(c);
+    runStrokes(c);
+    runSweeps(c);
+    Object.assign(PALETTE, palette);
+    c.S = S; c.R = R; c.gain = g;
+    return rigCurl;
+}
+
+
 function runRig (audio) {
-    const name = currentTrajectory, rig = RIGS[name], R = audio.rhythm;
+    const name = currentTrajectory, rig = RIGS[name], R = rigRetrigger ? retrigger(audio.rhythm) : audio.rhythm;
+    rigRetrigger = false;
     if (!rigState || rigState.name !== name) rigState = Object.assign({ name, jets: [], strokes: [], sweeps: [] }, rig.init());
     const gate = AUDIO.BAND_THRESHOLD, loud = R.loudness;
     const c = {
@@ -3200,8 +3258,8 @@ function runRig (audio) {
     // falls, about every `period` seconds, and 0 on every other frame.
     c.own = period => {
         if (R.quiet < 1.5 || c.seen < 0.05) return 0;
-        if ((rigState.own -= c.dt) > 0) return 0;
-        rigState.own = period * (0.85 + 0.3 * Math.random());
+        if ((c.S.own -= c.dt) > 0) return 0;
+        c.S.own = period * (0.85 + 0.3 * Math.random());
         return 0.35 + 0.3 * c.seen;
     };
     // the weight of a hit of this strength: accents stand out, ghost notes stay small
@@ -3726,6 +3784,55 @@ const RIGS = {
         },
     },
 
+    // ---------------------------------------------------------------- RANDOM, MIX
+    // Rigs that play other rigs (see playLayer): each one keeps its own memory and its own
+    // colours, its mode's palette; the water is the panel's.
+    //
+    // RANDOM plays one at a time and moves on to another every two bars — on the eighth kick,
+    // so the change lands on the beat — or at once on a drop, or after twelve seconds when
+    // there is no beat to count. The new one starts with the kick it lands on.
+    RANDOM: {
+        init: () => ({ layer: null, since: 0, kicks: 0, solid: null }),
+        frame (c) {
+            const { R, S } = c, kick = solidKick(S, R);
+            S.since += c.dt;
+            if (kick) S.kicks++;
+            let fresh = false;
+            if (!S.layer || (kick && S.kicks % 8 === 0 && S.since >= 3) || (R.drop && S.since >= 2) || S.since >= 12) {
+                S.layer = newLayer(pickOne(SHOW_RIGS, S.layer ? [S.layer.name] : []));
+                S.since = 0; S.kicks = 0; fresh = kick;
+            }
+            rigCurl = playLayer(c, S.layer, fresh);
+        },
+    },
+
+    // MIX plays two or three at once: at most one of those drawn round the middle, with one or
+    // two of those that keep to a place of their own (the floor, the top, the sky, a swarm).
+    // Every four bars, or on a drop, the one that has played longest leaves and another of
+    // its kind comes in.
+    MIX: {
+        init: () => ({ layers: [], since: 0, kicks: 0, solid: null }),
+        frame (c) {
+            const { R, S } = c, kick = solidKick(S, R);
+            S.since += c.dt;
+            if (kick) S.kicks++;
+            let fresh = null;
+            if (!S.layers.length) {
+                const names = Math.random() < 0.7 ? [pickOne(MIX_CENTRE)] : [], n = Math.random() < 0.2 ? 3 : 2;
+                while (names.length < n) names.push(pickOne(MIX_AROUND, names));
+                S.layers = names.map(newLayer);
+            } else if ((kick && S.kicks % 16 === 0 && S.since >= 6) || (R.drop && S.since >= 3) || S.since >= 20) {
+                const out = S.layers.shift(), kind = MIX_CENTRE.includes(out.name) ? MIX_CENTRE : MIX_AROUND;
+                S.layers.push(fresh = newLayer(pickOne(kind, [out.name, ...S.layers.map(l => l.name)])));
+                S.since = 0; S.kicks = 0;
+            }
+            // they share one picture: each draws a little fainter, so together they are about as bright as one
+            let curl = 0;
+            for (const layer of S.layers) curl = Math.max(curl, playLayer(c, layer, kick && layer === fresh, 1 / Math.sqrt(S.layers.length)));
+            rigCurl = curl;
+        },
+    },
+
     // ---------------------------------------------------------------- PULSE
     // A speaker cone seen from the front. The kick pushes it out: a flash at the centre and a
     // thick ring that leaves at speed, followed by a smaller one, so the rings stand out in time
@@ -3776,6 +3883,59 @@ const RIGS = {
         },
     },
 };
+
+// ============================================================
+// AUTOPLAY — a VJ that never tires. It changes the whole scene — mode,
+// filter, material — on the beat: every four bars (on the sixteenth kick),
+// at once on a drop, and on a timer when there is no beat to follow. Picking a
+// mode, a filter or a material by hand takes the controls back.
+// ============================================================
+const AUTOPLAY = { on: false, since: 0, kicks: 0, last: 0, solid: null };
+// the filters it uses, and the intensity and scale each looks best at
+const AUTOPLAY_FILTERS = {
+    FROST: [50, 50], DREAM: [50, 50], GRAIN: [100, 50], VIGNETTE: [100, 50],
+    HALFTONE: [50, 70], ASCII: [60, 90], DITHER: [100, 70], REEDED: [50, 60],
+    RIPPLE: [85, 50], PEBBLED: [85, 50], DIAMOND: [85, 50], MOLTEN: [80, 50],
+};
+
+function autoplayScene () {
+    applyPreset(pickOne(Object.keys(PRESETS), [currentPresetName]));
+    if (Math.random() < 0.5) filterState.name = 'NONE';         // half the time, the picture as it is
+    else {
+        const name = pickOne(Object.keys(AUTOPLAY_FILTERS), [filterState.name]);
+        filterState.name = name;
+        [filterState.intensity, filterState.scale] = AUTOPLAY_FILTERS[name];
+        if (isGlassFilter(name)) loadGlassPreset(name);
+    }
+    applyFilter();
+    const m = Math.random();
+    config.MATERIAL = m < 0.6 ? 'DEFAULT' : m < 0.8 ? 'CHROME' : 'OIL';
+    applyMaterial();
+    refreshPanel();
+}
+
+// once a frame, after the audio has been analysed
+function autoplayTick () {
+    if (!AUTOPLAY.on) return;
+    const now = performance.now();
+    AUTOPLAY.since += Math.min(0.1, (now - AUTOPLAY.last) / 1000);
+    AUTOPLAY.last = now;
+    const a = window.__audio, R = a && a.ready && a.rhythm, kick = !!R && solidKick(AUTOPLAY, R);
+    if (kick) AUTOPLAY.kicks++;
+    if ((kick && AUTOPLAY.kicks % 16 === 0 && AUTOPLAY.since >= 6) || (R && R.drop && AUTOPLAY.since >= 3) || AUTOPLAY.since >= 16) {
+        autoplayScene();
+        rigRetrigger = kick;
+        AUTOPLAY.since = 0; AUTOPLAY.kicks = 0;
+    }
+}
+
+function setAutoplay (on) {
+    const was = AUTOPLAY.on;
+    AUTOPLAY.on = on; AUTOPLAY.since = 0; AUTOPLAY.kicks = 0; AUTOPLAY.last = performance.now();
+    const b = document.getElementById('autoplay-toggle');
+    if (b) b.classList.toggle('active', on);
+    if (on && !was) autoplayScene();            // a new scene straight away, so the switch shows
+}
 
 // ============================================================
 // PRESETS — each mode is a complete "scene": physics + trajectory +
@@ -3922,6 +4082,21 @@ const PRESETS = {
         SUNRAYS_WEIGHT: 0.5,
         SHADING: true,
     },
+    MIX: {
+        _trajectory: 'MIX',            // two or three effects at once, each in its own colours
+        _palette: { mode: 'FULL' },
+        DENSITY_DISSIPATION: 3.4,      // several effects draw at once: let each fade a little sooner
+        VELOCITY_DISSIPATION: 1.0,
+        PRESSURE: 0.8,
+        CURL: 2,
+        SPLAT_RADIUS: 0.3,
+        BLOOM: !isMobile(),
+        BLOOM_INTENSITY: 0.3,
+        BLOOM_THRESHOLD: 0.5,
+        SUNRAYS: false,
+        SUNRAYS_WEIGHT: 0.5,
+        SHADING: true,
+    },
 };
 
 let currentPresetName = 'SMOKE';
@@ -3984,6 +4159,7 @@ const STRINGS = {
         // ── Tab labels / toggles ────────────────────────────────
         'Settings': '设置',
         'present': '展示',
+        'autoplay': '自动播放',
         'OFF': '关',
         'Smoke': '烟雾',
         'Ink': '墨色',
@@ -3994,6 +4170,7 @@ const STRINGS = {
         'Kaleido': '万花筒',
         'Comet': '流星',
         'Pulse': '脉冲',
+        'Mix': '混合',
         'None': '无',
         'Frost': '磨砂',
         'Dream': '梦境',
@@ -4135,6 +4312,8 @@ const STRINGS = {
 
         'Trajectory': '轨迹',
         'RANDOM': '随机',
+        'MIX': '混合',
+        'ANCHORS': '锚点',
         'LISSAJOUS': '利萨如',
         'ORBIT': '轨道',
         'SINE_WAVE': '正弦波',
@@ -4238,8 +4417,8 @@ const STRINGS = {
         'Extra Gaussian blur layered on top of the displaced canvas. 0 = sharp glass, 2+ = thick frosted look. Mostly used by MOLTEN; great companion to all glass modes.':
             '叠加在位移后画面之上的额外高斯模糊。0 = 锐利玻璃,2+ = 厚磨砂感。主要用于熔融效果,也适合所有玻璃模式。',
 
-        'Path that splats follow. RANDOM = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = raindrops that land on the beat. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare.':
-            '喷溅遵循的路径。随机 = 固定锚点。利萨如 = 编织闭合曲线。轨道 = 同心环。正弦波 = 水平轨道。烟雾 = 鼓点点燃的烟柱。墨色 = 踩着节拍写下的笔触。彩虹 = 每个底鼓升起一道彩虹,军鼓点亮一束棱镜光。水母 = 随底鼓游动的水母。涟漪 = 落在节拍上的雨滴。漩涡 = 每个底鼓卷入一条新旋臂的星系。万花筒 = 随节拍一圈圈画出的曼陀罗。流星 = 流星雨,每个底鼓一颗流星。脉冲 = 底鼓向外推出圆环,军鼓向内收拢。',
+        'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = raindrops that land on the beat. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare.':
+            '喷溅遵循的路径。随机 = 每两小节在节拍上换一种效果。混合 = 两三种效果同时出现,每四小节换掉其中一种。锚点 = 固定锚点。利萨如 = 编织闭合曲线。轨道 = 同心环。正弦波 = 水平轨道。烟雾 = 鼓点点燃的烟柱。墨色 = 踩着节拍写下的笔触。彩虹 = 每个底鼓升起一道彩虹,军鼓点亮一束棱镜光。水母 = 随底鼓游动的水母。涟漪 = 落在节拍上的雨滴。漩涡 = 每个底鼓卷入一条新旋臂的星系。万花筒 = 随节拍一圈圈画出的曼陀罗。流星 = 流星雨,每个底鼓一颗流星。脉冲 = 底鼓向外推出圆环,军鼓向内收拢。',
         'Frequency bands quieter than this are ignored. Raise to filter background noise (room hum, faint mic pickup).':
             '低于此阈值的频段会被忽略。调高以过滤背景噪声(房间嗡嗡声、微弱的麦克风拾音)。',
         'How hard each frame pushes the fluid. Higher = more violent motion. The main "intensity" knob.':
@@ -4453,8 +4632,8 @@ const PANEL_SCHEMA = [
         title: 'Audio → Fluid',
         items: [
             { type: 'select', label: 'Trajectory',
-              options: ['RANDOM', 'LISSAJOUS', 'ORBIT', 'SINE_WAVE', 'SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE'],
-              tip: 'Path that splats follow. RANDOM = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = raindrops that land on the beat. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare.',
+              options: ['RANDOM', 'MIX', 'ANCHORS', 'LISSAJOUS', 'ORBIT', 'SINE_WAVE', 'SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE'],
+              tip: 'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = raindrops that land on the beat. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare.',
               get: () => currentTrajectory, set: v => currentTrajectory = v },
             { type: 'range', label: 'Band threshold', min: 0,    max: 0.3,  step: 0.005,
               tip: 'Frequency bands quieter than this are ignored. Raise to filter background noise (room hum, faint mic pickup).',
@@ -5291,12 +5470,16 @@ window.addEventListener('DOMContentLoaded', () => {
     };
 
     document.querySelectorAll('.modes button').forEach(btn => {
-        btn.addEventListener('click', () => applyPreset(btn.dataset.mode));
+        btn.addEventListener('click', () => { setAutoplay(false); applyPreset(btn.dataset.mode); });
     });
+
+    // Autoplay: the scene changes by itself, on the beat (see AUTOPLAY)
+    document.getElementById('autoplay-toggle').addEventListener('click', () => setAutoplay(!AUTOPLAY.on));
 
     // Filter tab bar — keeps tabs + panel select in sync via filterState
     document.querySelectorAll('.filters button').forEach(btn => {
         btn.addEventListener('click', () => {
+            setAutoplay(false);
             const name = btn.dataset.filter;
             filterState.name = name;
             if (isGlassFilter(name)) loadGlassPreset(name);
@@ -5309,6 +5492,7 @@ window.addEventListener('DOMContentLoaded', () => {
     // Material tab bar — same contract as the filter tabs, state lives in config.MATERIAL
     document.querySelectorAll('.materials button').forEach(btn => {
         btn.addEventListener('click', () => {
+            setAutoplay(false);
             config.MATERIAL = btn.dataset.material;
             applyMaterial();
             refreshPanel();
@@ -5368,5 +5552,6 @@ window.addEventListener('DOMContentLoaded', () => {
 const __origApplyInputs = applyInputs;
 applyInputs = function () {
     if (window.__audio) window.__audio.tick();
+    autoplayTick();
     __origApplyInputs();
 };

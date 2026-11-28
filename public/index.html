@@ -423,6 +423,29 @@
             bottom: 24px;
         }
 
+        /* AUTOPLAY TOGGLE — the scene changes by itself, on the beat. It keeps
+           playing in presentation mode; only the switch is hidden there. */
+        .autoplay-toggle {
+            position: absolute;
+            bottom: 116px;
+            right: 28px;
+            background: none;
+            border: none;
+            color: var(--on-dark-mute);
+            font: 500 12px/1 var(--font-mono);
+            text-transform: none;
+            letter-spacing: 0;
+            cursor: pointer;
+            padding: 0;
+            z-index: 6;
+            transition: color 0.15s ease;
+        }
+        .autoplay-toggle:hover,
+        .autoplay-toggle.active { color: var(--on-dark); }
+        .autoplay-toggle::before { content: '[+] '; }
+        .autoplay-toggle.active::before { content: '[-] '; }
+        body.presenting .autoplay-toggle { display: none !important; }
+
         /* ============================================================
            LANGUAGE TOGGLE — EN / 中 segmented switch
            ============================================================ */
@@ -1050,6 +1073,7 @@
             .mic-status     { right: max(28px, env(safe-area-inset-right)); bottom: max(var(--xl), env(safe-area-inset-bottom)); }
             .present-toggle { right: max(28px, env(safe-area-inset-right)); bottom: max(60px, calc(36px + env(safe-area-inset-bottom))); }
             .lang-toggle    { right: max(28px, env(safe-area-inset-right)); bottom: max(88px, calc(64px + env(safe-area-inset-bottom))); }
+            .autoplay-toggle { right: max(28px, env(safe-area-inset-right)); bottom: max(116px, calc(92px + env(safe-area-inset-bottom))); }
             .panel          { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
         }
 
@@ -1114,6 +1138,7 @@
             .mic-status     { bottom: 38px; right: 14px; font-size: 11px; }
             .lang-toggle    { bottom: 14px; right: 14px; }
             .present-toggle { bottom: 14px; left: 14px; right: auto; }
+            .autoplay-toggle { bottom: 40px; left: 14px; right: auto; }
             body.presenting .lang-toggle    { bottom: 14px; }
             body.presenting .present-toggle { bottom: 14px; left: 14px; }
 
@@ -1204,6 +1229,7 @@
             <button data-mode="KALEIDO" data-i18n="Kaleido">Kaleido</button>
             <button data-mode="COMET" data-i18n="Comet">Comet</button>
             <button data-mode="PULSE" data-i18n="Pulse">Pulse</button>
+            <button data-mode="MIX" data-i18n="Mix">Mix</button>
         </div>
 
         <div class="filters">
@@ -1241,6 +1267,7 @@
             <button class="lang-opt" data-lang="zh" type="button">中</button>
         </div>
         <button class="present-toggle" id="present-toggle" type="button" data-i18n="present">present</button>
+        <button class="autoplay-toggle" id="autoplay-toggle" type="button" data-i18n="autoplay">autoplay</button>
 
         <pre class="debug" id="debug"></pre>
     </div>
