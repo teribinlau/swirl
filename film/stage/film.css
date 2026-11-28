@@ -139,3 +139,69 @@ body { font-family: var(--mono); color: var(--cream); font-feature-settings: 'li
 /* ---------------------------------------------------------------- soft shades behind bottom type */
 .big-shade { position: absolute; left: 0; bottom: 0; width: 980px; height: 470px; background: radial-gradient(115% 115% at 0% 100%, rgba(0,0,0,.66) 0%, rgba(0,0,0,.4) 38%, rgba(0,0,0,0) 70%); opacity: 0; }
 .slot-shade { position: absolute; left: 0; right: 0; bottom: 0; height: 330px; background: linear-gradient(to top, rgba(0,0,0,.74) 0%, rgba(0,0,0,.5) 45%, rgba(0,0,0,0) 100%); }
+
+/* ================================================================ film 2 */
+/* ---------------------------------------------------------------- step sequencer (what the app hears) */
+.seq { position: absolute; display: flex; flex-direction: column; gap: var(--rg); --cell: 20px; --gap: 6px; --bgap: 10px; --rg: 12px;
+       text-shadow: 0 0 16px rgba(0,0,0,.75), 0 1px 2px rgba(0,0,0,.65); }
+.seq-shade { position: absolute; inset: -34px -48px; background: radial-gradient(closest-side, rgba(0,0,0,.62), rgba(0,0,0,.38) 55%, rgba(0,0,0,0)); z-index: -1; }
+.seq-row { display: flex; align-items: center; }
+.seq-lab { width: var(--labw); display: flex; align-items: baseline; gap: 10px; white-space: nowrap; }
+.seq-lab b { font: 700 var(--labz) var(--sans); letter-spacing: .08em; }
+.seq-lab small { font: 500 var(--labe) var(--mono); letter-spacing: .2em; opacity: .75; }
+.seq-cells { display: flex; gap: var(--gap); }
+.seq-cells i { display: block; width: var(--cell); height: var(--cell); border-radius: 3px; border: 1px solid rgba(253,252,252,.24); box-sizing: border-box; }
+.seq-cells i.beat { border-color: rgba(253,252,252,.46); }
+.seq-cells i:nth-child(5), .seq-cells i:nth-child(9), .seq-cells i:nth-child(13) { margin-left: var(--bgap); }
+.seq-cells i.now { border-color: rgba(253,252,252,1); }
+.seq-leg { width: var(--legw); margin-left: 22px; white-space: nowrap; font: 700 var(--legz) var(--sans); letter-spacing: .06em; }
+.seq-leg span { display: inline-block; }
+.seq-leg span::before { content: '→\00a0'; font-family: var(--mono); font-weight: 400; opacity: .7; }
+.seq.hero { left: 640px; top: 548px; transform: translateX(-50%); --labw: 150px; --labz: 22px; --labe: 12px; --legz: 22px; --legw: 250px; }
+.seq.mini { right: 40px; bottom: 46px; --cell: 10px; --gap: 3px; --bgap: 6px; --rg: 9px; --labw: 96px; --labz: 15px; --labe: 9px; --legz: 15px; --legw: 168px; }
+.seq.mini .seq-leg { margin-left: 16px; }
+
+/* ---------------------------------------------------------------- kicker (small top-left line) */
+.kicker { position: absolute; left: 56px; top: 48px; display: flex; align-items: center; gap: 14px; white-space: nowrap; text-shadow: 0 0 18px rgba(0,0,0,.65), 0 1px 2px rgba(0,0,0,.6); }
+.kicker b { font: 700 18px var(--sans); letter-spacing: .12em; }
+.kicker i { display: block; width: 56px; height: 1px; background: var(--cream); opacity: .65; transform-origin: 0 50%; }
+.kicker span { font: 500 12px var(--mono); letter-spacing: .3em; text-transform: uppercase; }
+
+/* ---------------------------------------------------------------- the opening's line over the sequencer, the title */
+.o2-line { position: absolute; left: 0; right: 0; top: 470px; text-align: center; text-shadow: 0 0 22px rgba(0,0,0,.7), 0 1px 2px rgba(0,0,0,.6); }
+.o2-line b { display: block; font: 700 30px/1.2 var(--sans); letter-spacing: .1em; }
+.o2-line span { display: block; margin-top: 10px; font: 400 13px var(--mono); letter-spacing: .32em; text-transform: uppercase; color: var(--cream); opacity: .8; }
+.t2-title { position: absolute; left: 0; right: 0; top: 196px; text-align: center; font: 800 176px/1 var(--mono); letter-spacing: -.02em; overflow: hidden; padding-bottom: 8px;
+            text-shadow: 0 0 40px rgba(0,0,0,.45); }
+.t2-title span { transform-origin: 50% 100%; }
+.t2-tag { position: absolute; left: 0; right: 0; top: 410px; text-align: center; font: 700 36px/1 var(--sans); letter-spacing: .18em; padding-left: .18em; text-shadow: 0 0 24px rgba(0,0,0,.7), 0 1px 2px rgba(0,0,0,.6); }
+.t2-en { position: absolute; left: 0; right: 0; top: 468px; text-align: center; font: 400 14px var(--mono); letter-spacing: .42em; padding-left: .42em; text-transform: uppercase; color: var(--cream); opacity: .8; text-shadow: 0 0 14px rgba(0,0,0,.8); }
+
+/* ---------------------------------------------------------------- one beat, nine moves */
+.g9 { position: absolute; inset: 0; background: #000; }
+.g9-grid { position: absolute; left: 102px; top: 88px; display: grid; grid-template-columns: repeat(3, 352px); grid-template-rows: repeat(3, 198px); gap: 10px; }
+.g9-tile { position: relative; width: 352px; height: 198px; overflow: hidden; background: #000; }
+.g9-tile img { position: absolute; left: 0; top: 0; width: 352px; height: 198px; display: block; }
+.g9-tile span { position: absolute; left: 10px; bottom: 8px; font: 700 14px var(--sans); letter-spacing: .1em; white-space: nowrap; text-shadow: 0 0 10px rgba(0,0,0,.95), 0 1px 2px rgba(0,0,0,.9); }
+.g9-tile span small { font: 500 10px var(--mono); letter-spacing: .2em; margin-right: 8px; opacity: .85; }
+.g9-tile em { position: absolute; inset: 0; border: 1px solid rgba(253,252,252,.9); opacity: 0; font-style: normal; }
+.g9-cap { position: absolute; left: 102px; right: 102px; top: 34px; display: flex; align-items: baseline; justify-content: space-between; white-space: nowrap; }
+.g9-cap b { font: 700 30px/1 var(--sans); letter-spacing: .12em; }
+.g9-cap span { font: 500 13px var(--mono); letter-spacing: .3em; text-transform: uppercase; opacity: .85; }
+
+/* ---------------------------------------------------------------- name block for mix / random / autoplay */
+.nb { position: absolute; left: 56px; bottom: 64px; text-shadow: 0 0 26px rgba(0,0,0,.55), 0 2px 3px rgba(0,0,0,.5); }
+.nb-k { font: 500 13px var(--mono); letter-spacing: .24em; margin-bottom: 10px; text-transform: uppercase; white-space: pre; }
+.nb-zh { font: 900 104px/1.08 var(--sans); letter-spacing: .02em; overflow: hidden; white-space: nowrap; padding-bottom: 6px; width: max-content; transform-origin: 0 100%; }
+.nb-sub { font: 700 22px var(--sans); letter-spacing: .08em; margin-top: 8px; white-space: nowrap; }
+.nb-sub i { font-style: normal; font-family: var(--mono); font-weight: 400; opacity: .7; margin: 0 .5em; }
+.nb-desc { font: 500 15px var(--sans); letter-spacing: .08em; margin-top: 10px; opacity: .9; white-space: nowrap; }
+
+/* ---------------------------------------------------------------- autoplay scene card */
+.scene { position: absolute; left: 56px; bottom: 112px; display: flex; align-items: flex-end; text-shadow: 0 0 26px rgba(0,0,0,.6), 0 2px 3px rgba(0,0,0,.55); }
+.scene-cell { width: 196px; }
+.scene-cell small { display: block; font: 500 13px var(--sans); letter-spacing: .3em; margin-bottom: 10px; opacity: .85; }
+.scene-cell .reel { position: relative; height: 66px; overflow: hidden; border-top: 1px solid rgba(253,252,252,.5); }
+.scene-cell .reel b { position: absolute; left: 0; top: 4px; font: 900 54px/62px var(--sans); letter-spacing: .03em; white-space: nowrap; }
+.scene-x { width: 56px; font: 400 34px/66px var(--mono); opacity: .75; text-align: left; }
+.callout span:empty { display: none; }

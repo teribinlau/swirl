@@ -53,6 +53,37 @@ bash tools/assemble.sh 24 out/SWIRL-demo-1080p60-web.mp4
 bash tools/assemble.sh 27 out/SWIRL-demo-720p60-small.mp4 "scale=1280:720:flags=lanczos"
 ```
 
+## The second film: 节拍，看得见。
+
+A 92-second film about the rhythm: what each of the nine modes does with the kick, the snare and the
+hats, then Mix, Random and Autoplay. Same stage, its own soundtrack and shots.
+
+```bash
+npm run audio2    # audio/synth2.py, its analyser data, what the app's rhythm analyser hears, effects and mix
+npm run render2   # the nine tiles of the grid (out/tiles), then 16 chunks -> out/shots2
+npm run encode2   # out/SWIRL-demo2-1080p60.mp4
+```
+
+| bars  | frames    | shots             | section                                                        |
+|-------|-----------|-------------------|----------------------------------------------------------------|
+| 1–6   | 0–719     | `o2`              | the kit comes in one drum at a time over Pulse; title          |
+| 7–22  | 720–2639  | `tour1`…`tour8`   | eight modes, two bars each, and what each does with each drum |
+| 23–42 | 2640–5039 | `live`            | one beat, nine moves (grid); breakdown; Mix; Random; Autoplay  |
+| 43–46 | 5040–5519 | `outro2`          | end card                                                       |
+
+- The soundtrack keeps kick and snare apart (a backbeat) until the drop, so the app hears each drum
+  on its own. `node tools/rhythm_eval.js audio/features2_beat.bin audio/music2_meta.json --missed`
+  shows what it misses.
+- The drum display (`K.seq` in `stage/kit2.js`) draws what the app's rhythm analyser calls, frame by
+  frame: `rhythm_eval.js --hits` runs the app's own `Rhythm` class over the soundtrack and writes
+  `audio/features2_hits.json`.
+- The modes are shown as the app ships them, except Kaleido and Comet, which the film plays with the
+  panel's colour gain raised (1.3 and 0.9, `K.LOOK2`): at the factory 0.41 they are mostly black between hits.
+- The grid's nine tiles are rendered by the `tile_*` shots (`tools/tiles.py`) and shown as images.
+- Mix's layers, Random's modes and Autoplay's scenes are random in the app. The film picks them
+  (`MIX_LAYERS`, `RANDOM_PICKS`, `SCENES` in `stage/shots2/live.js`); when they change is the
+  app's own doing. Random runs on the water of the Mix preset, the last one clicked.
+
 ## How it works
 
 - `stage/index.html` hosts the app in an iframe. `stage/appinit.js` gives it a fake clock, a seeded
