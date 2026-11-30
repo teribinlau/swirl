@@ -470,6 +470,47 @@ const checkerboardShader = compileShader(gl.FRAGMENT_SHADER, `
     }
 `);
 
+// The surface of the pond, as the display shaders see it (see WATER for the pond itself).
+// waterSlope: which way and how steeply the water tilts at a point, from the heights of the four
+// cells round it. waterLight: what the surface adds to the picture there. The pond lies under a dusk
+// sky that is dark overhead and has a band of light low over the far bank, in the direction LIGHT on
+// the screen; water mirrors the part of the sky it leans towards, so the side of a ripple that leans
+// towards the light is bright, the more the steeper, up to the slope that mirrors the horizon itself
+// (beyond it the bank shows: dark again, which draws a thin bright line on a steep ripple) — and the
+// side that leans away is darker than flat water. A lamp in that sky puts a glint on the slopes that
+// face it squarely. Far water lies flatter to the eye and mirrors more: it is a little lighter
+// towards the top of the screen. `under`: the picture below the surface, which tints the light near
+// it (a drop's own colour).
+const waterSurfaceSource = `
+    uniform sampler2D uWater;       // r: how high the water stands
+    uniform vec2 waterTexel;        // one cell of the pond, in screen fractions
+    uniform vec4 waterLook;         // x: how much of the surface shows, 0..1; y: relief; z: how far it shifts what is under it, in cells
+    uniform vec3 waterTint;         // the colour of the sky's light
+
+    const vec2 LIGHT = vec2(-0.3162, 0.9487);
+
+    vec2 waterSlope (vec2 uv) {
+        float l = texture2D(uWater, uv - vec2(waterTexel.x, 0.0)).r;
+        float r = texture2D(uWater, uv + vec2(waterTexel.x, 0.0)).r;
+        float b = texture2D(uWater, uv - vec2(0.0, waterTexel.y)).r;
+        float t = texture2D(uWater, uv + vec2(0.0, waterTexel.y)).r;
+        return vec2(r - l, t - b) * waterLook.y;
+    }
+
+    vec3 waterLight (vec2 slope, vec2 uv, vec3 under) {
+        vec2 lean = -slope / sqrt(1.0 + dot(slope, slope));         // the level part of the surface's normal
+        float f = dot(lean, LIGHT) + (uv.y - 0.5) * 0.1;              // how far it leans towards the light
+        float g = dot(lean, vec2(LIGHT.y, -LIGHT.x));               // and across it
+        float sky = f < 0.31 ? exp((f - 0.31) / 0.12) : exp((0.31 - f) / 0.14);
+        float lamp = exp(-((f - 0.21) * (f - 0.21) + g * g * 0.5) / 0.006);
+        float tone = max(under.r, max(under.g, under.b));
+        vec3 colour = mix(waterTint, under / max(tone, 0.001), clamp(tone * 2.0, 0.0, 0.7));
+        // the brighter the light a slope mirrors, the paler it is: the band over the bank is all but white
+        vec3 light = mix(colour, vec3(1.0), 0.75 * smoothstep(0.15, 0.9, sky));
+        return (light * (0.012 + 0.9 * sky) + mix(colour, vec3(1.0), 0.7) * lamp * 0.45) * waterLook.x;
+    }
+`;
+
 const displayShaderSource = `
     precision highp float;
     precision highp sampler2D;
@@ -491,14 +532,27 @@ const displayShaderSource = `
         return max(1.055 * pow(color, vec3(0.416666667)) - 0.055, vec3(0));
     }
 
+    // WATER: the picture lies under the surface of a pond (see WATER) and is seen through it, shifted
+    // by the slope of the water above it; the surface itself is added on top (waterLight).
+    #ifdef WATER
+    ${waterSurfaceSource}
+    #define AT(uv) ((uv) - bend)
+    #else
+    #define AT(uv) (uv)
+    #endif
+
     void main () {
-        vec3 c = texture2D(uTexture, vUv).rgb;
+    #ifdef WATER
+        vec2 slope = waterSlope(vUv);
+        vec2 bend = slope * waterTexel * waterLook.z;
+    #endif
+        vec3 c = texture2D(uTexture, AT(vUv)).rgb;
 
     #ifdef SHADING
-        vec3 lc = texture2D(uTexture, vL).rgb;
-        vec3 rc = texture2D(uTexture, vR).rgb;
-        vec3 tc = texture2D(uTexture, vT).rgb;
-        vec3 bc = texture2D(uTexture, vB).rgb;
+        vec3 lc = texture2D(uTexture, AT(vL)).rgb;
+        vec3 rc = texture2D(uTexture, AT(vR)).rgb;
+        vec3 tc = texture2D(uTexture, AT(vT)).rgb;
+        vec3 bc = texture2D(uTexture, AT(vB)).rgb;
 
         float dx = length(rc) - length(lc);
         float dy = length(tc) - length(bc);
@@ -528,6 +582,10 @@ const displayShaderSource = `
         bloom += noise / 255.0;
         bloom = linearToGamma(bloom);
         c += bloom;
+    #endif
+
+    #ifdef WATER
+        c += waterLight(slope, vUv, c);
     #endif
 
         float a = max(c.r, max(c.g, c.b));
@@ -562,6 +620,13 @@ const surfaceShaderSource = `
     uniform float tint;
     uniform vec4 surface;   // x: Fresnel F0, y: body gain, z: thin-film amount, w: environment gain
 
+    // WATER: with the pond on (see WATER) the liquid covers the screen and ripples the way the pond does
+    #ifdef WATER
+    uniform sampler2D uWater;
+    uniform vec2 waterTexel;
+    uniform vec4 waterLook;
+    #endif
+
     float thickness (vec3 c) {
         return max(c.r, max(c.g, c.b));
     }
@@ -595,7 +660,17 @@ const surfaceShaderSource = `
         float br = thickness(texture2D(uTexture, vUv + vec2(e.x, -e.y)).rgb);
         float dx = ((tl + 2.0 * ml + bl) - (tr + 2.0 * mr + br)) * 0.25;
         float dy = ((bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr)) * 0.25;
+    #ifdef WATER
+        float wl = texture2D(uWater, vUv - vec2(waterTexel.x, 0.0)).r;
+        float wr = texture2D(uWater, vUv + vec2(waterTexel.x, 0.0)).r;
+        float wb = texture2D(uWater, vUv - vec2(0.0, waterTexel.y)).r;
+        float wt = texture2D(uWater, vUv + vec2(0.0, waterTexel.y)).r;
+        vec3 n = normalize(vec3(dx * relief + (wl - wr) * waterLook.y * waterLook.x, dy * relief + (wb - wt) * waterLook.y * waterLook.x, 1.0));
+        dye += vec3(0.25 * waterLook.x);            // the liquid is everywhere, as thick as a quarter of the brightest dye
+        d += 0.25 * waterLook.x;
+    #else
         vec3 n = normalize(vec3(dx * relief, dy * relief, 1.0));
+    #endif
 
         // Slightly off-axis camera, so flat areas still pick up a gradient across the screen.
         vec2 p = (vUv - 0.5) * vec2(aspectRatio, 1.0);
@@ -1394,21 +1469,31 @@ function createTextureAsync (url) {
     return obj;
 }
 
+// The variant of the display shader for the settings as they are. wet: with the pond's surface in it (see WATER).
+function displayKeywords (wet) {
+    let keywords = [];
+    if (config.SHADING) keywords.push("SHADING");
+    if (config.BLOOM) keywords.push("BLOOM");
+    if (config.SUNRAYS) keywords.push("SUNRAYS");
+    if (wet) keywords.push("WATER");
+    return keywords;
+}
+
 function updateKeywords () {
-    let displayKeywords = [];
-    if (config.SHADING) displayKeywords.push("SHADING");
-    if (config.BLOOM) displayKeywords.push("BLOOM");
-    if (config.SUNRAYS) displayKeywords.push("SUNRAYS");
-    displayMaterial.setKeywords(displayKeywords);
+    displayMaterial.setKeywords(displayKeywords(false));
 }
 
 // The part of the screen the music draws into. Null: all of it. Surround (see SURROUND) draws every
-// effect twice, once for each channel, each in its own half of the screen: { x0, y0, w, h } is that
-// part in screen fractions, fx / fy mirror it, and s scales sizes and pushes with it (a part half as
-// high holds everything at half size). Everything the music draws goes through splat(), splatPush(),
-// splatRing() and the stamps, which place it in the view; a layout asks viewAspect() for the shape
-// it has to fill. (Declared here because the first splats are drawn right below.)
+// effect up to three times — the middle of the mix, its left and its right — each in a part of the
+// screen of its own: { x0, y0, w, h } is that part in screen fractions, fx / fy mirror it, and s
+// scales sizes and pushes with it (a part half as high holds everything at half size). Everything
+// the music draws goes through splat(), splatPush(), splatRing() and the stamps, which place it in
+// the view; a layout asks viewAspect() for the shape it has to fill. (Declared here because the
+// first splats are drawn right below.)
 let stageView = null;
+// The pond (see WATER), for the same reason: the first frame is drawn before that section is reached.
+let water = null;           // { field, drops, amount, since, wet }: made when the first drop falls
+let waterDisplay = null;    // whether the display shader links with the water in it (found out once)
 
 updateKeywords();
 initFramebuffers();
@@ -1523,6 +1608,8 @@ function step (dt) {
     gl.uniform1f(advectionProgram.uniforms.dissipation, config.DENSITY_DISSIPATION);
     blit(dye.write);
     dye.swap();
+
+    stepWater(dt);
 }
 
 function render (target) {
@@ -1610,8 +1697,13 @@ function drawSurface (target, surface) {
     const basePx = 0.0039 * Math.min(width, height);
     const tapPx = Math.max(basePx, 1.25 * width / dye.width);
 
+    // with the pond showing, the liquid covers the screen and ripples the way the pond does (see WATER)
+    let wet = waterShows();
+    if (wet && !useVariant(surfaceMaterial, ['WATER'])) wet = false;
+    if (!wet) surfaceMaterial.setKeywords([]);
     surfaceMaterial.bind();
     const uniforms = surfaceMaterial.uniforms;
+    if (wet) waterUniforms(uniforms, 1);
     gl.uniform2f(uniforms.texelSize, tapPx / width, tapPx / height);
     gl.uniform1f(uniforms.aspectRatio, width / height);
     gl.uniform1f(uniforms.relief, config.MATERIAL_RELIEF * basePx / tapPx);
@@ -1714,7 +1806,12 @@ function drawDisplay (target) {
     let width = target == null ? gl.drawingBufferWidth : target.width;
     let height = target == null ? gl.drawingBufferHeight : target.height;
 
+    // with the pond showing, the variant that draws its surface (see WATER)
+    let wet = waterShows();
+    if (wet && !useVariant(displayMaterial, displayKeywords(true))) wet = false;
+    if (!wet) updateKeywords();
     displayMaterial.bind();
+    if (wet) waterUniforms(displayMaterial.uniforms, 4);
     if (config.SHADING)
         gl.uniform2f(displayMaterial.uniforms.texelSize, 1.0 / width, 1.0 / height);
     gl.uniform1i(displayMaterial.uniforms.uTexture, dye.read.attach(0));
@@ -1861,6 +1958,7 @@ function splatPush (x, y, dx, dy, radius) {
     radius = correctRadius(radius / 100.0);
     const v = stageView;
     if (v) {
+        if (!(Math.abs(dx) + Math.abs(dy) >= 1e-3)) return;     // a part of the stage with no share of a hit: no push
         x = v.x0 + v.w * (v.fx ? 1 - x : x); y = v.y0 + v.h * (v.fy ? 1 - y : y);
         dx *= v.fx ? -v.s : v.s; dy *= v.fy ? -v.s : v.s; radius *= v.s * v.s;
     }
@@ -1878,7 +1976,7 @@ function splatPush (x, y, dx, dy, radius) {
 // only add, so the order they are drawn in does not matter. flushStamps() draws what is waiting.
 const stampQueues = stampPrograms.map(() => ({ shape: new Float32Array(STAMP_BATCH * 4), tint: new Float32Array(STAMP_BATCH * 4), extra: new Float32Array(STAMP_BATCH * 4), n: 0 }));
 // The part of the screen (x0, y0, x1, y1) the stamps drawn from now on may colour: all of it, unless a
-// view keeps its shapes to itself (see playSides). Whoever changes it flushes before and after.
+// view keeps its shapes to itself (see playParts). Whoever changes it flushes before and after.
 const STAMP_ANYWHERE = [-1, -1, 2, 2];
 let stampClip = STAMP_ANYWHERE;
 
@@ -1911,6 +2009,7 @@ function flushStamps (kind) {
 function dotDye (x, y, color, radius) {
     let variance = correctRadius(radius / 100.0);
     const v = stageView;
+    if (v && !(color.r + color.g + color.b >= 1e-5)) return;    // a part of the stage with no share of a hit: nothing to add
     if (v) { x = v.x0 + v.w * (v.fx ? 1 - x : x); y = v.y0 + v.h * (v.fy ? 1 - y : y); variance *= v.s * v.s; }
     stamp(STAMP_DOT, x, y, variance, 0, color, 0, 0, 0, 0, 0);
 }
@@ -1925,6 +2024,7 @@ function ringDye (x, y, ringRadius, color, thickness, gap, lobes) {
     let variance = correctRadius(thickness / 100.0);
     const v = stageView;
     if (v) {
+        if (!(color.r + color.g + color.b >= 1e-5)) return;
         x = v.x0 + v.w * (v.fx ? 1 - x : x); y = v.y0 + v.h * (v.fy ? 1 - y : y);
         ringRadius *= v.s; gap *= v.s; variance *= v.s * v.s;
     }
@@ -1937,6 +2037,7 @@ const RING_RIPPLE = [-0.92, 0, 0];
 function bellDye (x, y, radius, squeeze, upX, upY, sway, color) {
     const v = stageView;
     if (v) {
+        if (!(color.r + color.g + color.b >= 1e-5)) return;
         x = v.x0 + v.w * (v.fx ? 1 - x : x); y = v.y0 + v.h * (v.fy ? 1 - y : y);
         radius *= v.s;
         if (v.fx) upX = -upX;
@@ -2148,6 +2249,7 @@ const RHYTHM_RANGES = [
 ];
 const RHYTHM_MIN_DB = -120, RHYTHM_MAX_DB = -10;      // the rhythm analyser's window: room for a quiet microphone, headroom for a loud file
 const RHYTHM_HISTORY = 8;                             // spectra kept, to measure a rise over ~30 ms at any frame rate
+const RHYTHM_REACH = 0.016;                           // how far below the loudest range a range is still followed (36 dB)
 const RHYTHM_AMP = new Float32Array(256);             // analyser byte -> linear amplitude
 for (let i = 0; i < 256; i++) RHYTHM_AMP[i] = Math.pow(10, (RHYTHM_MIN_DB + i * (RHYTHM_MAX_DB - RHYTHM_MIN_DB) / 255) / 20);
 const RHYTHM_SILENCE = RHYTHM_AMP[0];
@@ -2225,7 +2327,7 @@ class Rhythm {
         const factor = 1.15 + 0.85 * sensitivity, release = Math.pow(10, -4 * dt / 20);
         for (const r of this.ranges) {
             // a range may turn itself up by 36 dB at most: hats far below the bass still count, hiss does not
-            r.peak = Math.max(r.amp, r.peak * release, this.peak * 0.016);
+            r.peak = Math.max(r.amp, r.peak * release, this.peak * RHYTHM_REACH);
             r.flux = r.rise / r.peak;
             r.threshold = Math.max(r.floor, r.mean * factor);
             // the running flux ignores the height of the spikes, or a busy bar would deafen the next one
@@ -2287,24 +2389,40 @@ class Rhythm {
 }
 
 // ============================================================
-// STEREO — where the sound sits between the two channels.
+// STEREO — where the sound sits between the two channels, and how wide it is.
 //
 // Rhythm hears the two channels as one. A StereoImage listens to each on its
-// own and says, for the Rhythm of the same signal, how far to one side the
-// things it reports sit: a number from -1 (in the left channel only) through
-// 0 (the same in both) to 1 (in the right channel only), written into it as
-//   R.low.pan, R.mid.pan, R.high.pan      the latest hit of that range
-//   R.low.lean, R.mid.lean, R.high.lean   its sustained sound, the level
-//   R.pan                                 the sound as a whole
-// It keeps the same for the six display bands (bandLean) and for all the new
-// sound of this frame (fluxPan). A hit's place is read from the new sound in
-// each channel on the frame the hit is called, and again if it grows; a
-// level's from each channel's amplitude, which is up at once and lets go
-// slowly, so a sound is in its place from its first frame.
-// How big a level difference counts as "all the way to one side" is the
-// panel's Surround contrast (stereoRange): music is rarely mixed hard left and
-// right, so a few dB already move things clearly.
-// Surround (see SURROUND) draws each channel's share on its own side.
+// own, and to the two as one, and says for the Rhythm of the same signal
+//   where things sit: a number from -1 (in the left channel only) through 0
+//   (as loud in both) to 1 (in the right channel only), and
+//   how wide they are: 0 = one sound, the same in both channels (it is heard
+//   as a point: in the middle, or wherever its levels put it) .. 1 = two
+//   unrelated sounds that happen to be as loud (a wide pad, a room, a guitar
+//   played twice — heard as coming from both sides at once),
+// written into that Rhythm as
+//   R.low.pan,  R.low.wide    the latest hit of the range (mid, high alike)
+//   R.low.lean, R.low.spread  its sustained sound, the level
+//   R.low.even                whether that is in both channels at the same
+//                             moments (1) or in one at a time (0: two players
+//                             taking turns, one on each side, lean to neither
+//                             side over a second — but nothing is in the middle)
+//   R.low.sure                whether the range has enough in it for its place
+//                             to be told at all
+//   R.pan,      R.wide        the sound as a whole
+// It keeps the same for the six display bands (bandLean, bandSpread, bandEven)
+// and for all the new sound of this frame (fluxPan, fluxWide).
+//
+// Where: from the level in each channel — a hit's from the new sound in each
+// on the frame the hit is called (and again if it grows), a level's from each
+// channel's amplitude, which is up at once and lets go slowly. How big a
+// difference counts as "all the way to one side" is the panel's Surround
+// contrast (stereoRange): music is rarely mixed hard left and right, so a few
+// dB already move things clearly.
+// How wide: one sound in both channels adds up when the channels are added
+// (a + b); two unrelated ones only partly (about the root of a² + b²). The
+// analysers give magnitudes only, so that is what is compared: how much is
+// left of left + right when they are heard as one.
+// Surround (see SURROUND) draws all this where it is.
 // ============================================================
 const STEREO_EPS = RHYTHM_SILENCE * 30;         // quieter than this is no sound: both channels alike
 function stereoRange () { return 3 + 16 * (1 - AUDIO.SURROUND_CONTRAST); }      // dB between the channels that put a sound fully on one side
@@ -2316,6 +2434,19 @@ function stereoPan (left, right) {
 function stereoPanPower (left, right) {
     return Math.max(-1, Math.min(1, 10 * Math.log10((right + STEREO_EPS * STEREO_EPS) / (left + STEREO_EPS * STEREO_EPS)) / stereoRange()));
 }
+// How wide: `one` is the amplitude of the two channels heard as one, `same` what it would be if they
+// carried the same sound ((a + b) / 2), `apart` what it would be if they carried unrelated ones.
+function stereoWidth (one, same, apart) {
+    if (same < STEREO_EPS || same - apart < 0.03 * same) return 0;        // silence, or all on one side: nothing to be wide
+    return Math.max(0, Math.min(1, (same - one) / (same - apart)));
+}
+// How evenly a sound is in both channels from moment to moment: 1 = as loud in both at every moment
+// (in the middle, or wide), 0 = in one channel only at any one moment. same, apart: as above, each
+// averaged over a moment — where only one channel sounds they are equal, where both do alike,
+// `apart` is the smaller by a factor of the root of two.
+function stereoEven (same, apart) {
+    return same < STEREO_EPS ? 1 : Math.max(0, Math.min(1, (1 - apart / same) / (1 - Math.SQRT1_2)));
+}
 
 class StereoImage {
     // node: the signal, in two channels
@@ -2323,40 +2454,48 @@ class StereoImage {
         this.node = node;
         this.splitter = ctx.createChannelSplitter(2);
         node.connect(this.splitter);
-        this.analysers = [0, 1].map(ch => {
+        const analyser = () => {
             const a = ctx.createAnalyser();
             a.fftSize = 2048;
             a.smoothingTimeConstant = 0;
             a.minDecibels = RHYTHM_MIN_DB;
             a.maxDecibels = RHYTHM_MAX_DB;
-            this.splitter.connect(a, ch);
             return a;
-        });
+        };
+        // left, right, and the two as one (an analyser mixes its input down itself)
+        this.analysers = [analyser(), analyser(), analyser()];
+        this.splitter.connect(this.analysers[0], 0);
+        this.splitter.connect(this.analysers[1], 1);
+        node.connect(this.analysers[2]);
         const bins = this.analysers[0].frequencyBinCount, binHz = ctx.sampleRate / this.analysers[0].fftSize;
         this.ranges = RHYTHM_RANGES.map(r => ({ name: r.name, k0: Math.max(1, Math.round(r.lo / binHz)), k1: Math.min(bins - 1, Math.round(r.hi / binHz)) }));
-        this.data = [new Uint8Array(bins), new Uint8Array(bins)];
-        this.history = [0, 1].map(() => Array.from({ length: RHYTHM_HISTORY }, () => new Uint8Array(bins)));
-        this.rise = [new Float64Array(this.ranges.length), new Float64Array(this.ranges.length)];
-        this.level = [new Float64Array(this.ranges.length), new Float64Array(this.ranges.length)];
-        this.bandLevel = [new Float64Array(NUM_BANDS), new Float64Array(NUM_BANDS)];
+        this.data = [0, 1, 2].map(() => new Uint8Array(bins));
+        this.history = [0, 1, 2].map(() => Array.from({ length: RHYTHM_HISTORY }, () => new Uint8Array(bins)));
+        const n = this.ranges.length, arrays = (count, size) => Array.from({ length: count }, () => new Float64Array(size));
+        this.rise = arrays(3, n);               // new sound (power) in left, right, both as one, per range
+        this.level = arrays(2, n);              // amplitude in left and right, per range: up at once, down slowly
+        this.sums = arrays(3, n);               // running amplitude of: both as one, "the same sound", "unrelated sounds", per range
+        this.bandLevel = arrays(2, NUM_BANDS);
+        this.bandSums = arrays(3, NUM_BANDS);
         this.bandLean = new Array(NUM_BANDS).fill(0);
+        this.bandSpread = new Array(NUM_BANDS).fill(0);
+        this.bandEven = new Array(NUM_BANDS).fill(1);
         this.reset();
     }
 
     reset () {
-        for (let ch = 0; ch < 2; ch++) {
-            for (const h of this.history[ch]) h.fill(0);
-            this.rise[ch].fill(0); this.level[ch].fill(0); this.bandLevel[ch].fill(0);
-        }
+        for (const h of this.history) for (const x of h) x.fill(0);
+        for (const list of [this.rise, this.level, this.sums, this.bandLevel, this.bandSums]) for (const x of list) x.fill(0);
         this.head = 0;
         this.loud = [0, 0];
         this.best = { low: 0, mid: 0, high: 0 };        // the most new sound seen so far in each range's current hit
-        this.bandLean.fill(0);
-        this.fluxPan = 0;
+        this.bandLean.fill(0); this.bandSpread.fill(0); this.bandEven.fill(1);
+        this.fluxPan = 0; this.fluxWide = 0;
     }
 
     disconnect () {
         try { this.node.disconnect(this.splitter); } catch (e) {}
+        try { this.node.disconnect(this.analysers[2]); } catch (e) {}
         try { this.splitter.disconnect(); } catch (e) {}
     }
 
@@ -2365,52 +2504,98 @@ class StereoImage {
     update (R, now, bands) {
         const dt = R.dt, lag = Math.min(RHYTHM_HISTORY - 1, Math.max(1, Math.round(0.030 / dt)));
         const keep = Math.exp(-dt / 0.12);           // a level is up at once and lets go slowly, in both channels alike
-        const total = [0, 0];
-        for (let ch = 0; ch < 2; ch++) {
-            const cur = this.data[ch], past = this.history[ch][(this.head - lag + RHYTHM_HISTORY) % RHYTHM_HISTORY];
-            this.analysers[ch].getByteFrequencyData(cur);
-            let loud = 0;
-            for (let i = 0; i < this.ranges.length; i++) {
-                // New sound is measured as power, not amplitude: what a hit adds to a channel is then the
-                // same whether or not something else is still ringing there (powers of unrelated sounds add,
-                // amplitudes do not), so a snare's tail on one side does not push the next hat to the other.
-                const r = this.ranges[i];
-                let sum = 0, up = 0;
-                for (let k = r.k0; k <= r.k1; k++) {
-                    const a = RHYTHM_AMP[cur[k]], b = RHYTHM_AMP[past[k]];
-                    sum += a;
-                    if (a > b) up += a * a - b * b;
-                }
-                const n = r.k1 - r.k0 + 1;
-                this.rise[ch][i] = up / n;
-                this.level[ch][i] = Math.max(sum / n, this.level[ch][i] * keep);
-                loud = Math.max(loud, sum / n);
-                total[ch] += up;
+        const ease = 1 - Math.exp(-dt / 0.15);       // how wide a sustained sound is, is an average over a moment
+        const AMP = RHYTHM_AMP, [dl, dr, dm] = this.data;
+        const past = this.history.map(h => h[(this.head - lag + RHYTHM_HISTORY) % RHYTHM_HISTORY]), [pl, pr, pm] = past;
+        for (let ch = 0; ch < 3; ch++) this.analysers[ch].getByteFrequencyData(this.data[ch]);
+        // Sums over a stretch of bins. New sound is measured as power, not amplitude: what a hit adds to a
+        // channel is then the same whether or not something else is still ringing there (powers of
+        // unrelated sounds add, amplitudes do not), so a snare's tail on one side does not push the next
+        // hat to the other.
+        const m = this.measure || (this.measure = {});
+        const span = (k0, k1) => {
+            let l = 0, r = 0, one = 0, same = 0, apart = 0, upL = 0, upR = 0, upM = 0;
+            for (let k = k0; k <= k1; k++) {
+                const a = AMP[dl[k]], b = AMP[dr[k]], c = AMP[dm[k]];
+                l += a; r += b; one += c; same += (a + b) / 2; apart += Math.sqrt(a * a + b * b) / 2;
+                const a0 = AMP[pl[k]], b0 = AMP[pr[k]], c0 = AMP[pm[k]];
+                if (a > a0) upL += a * a - a0 * a0;
+                if (b > b0) upR += b * b - b0 * b0;
+                if (c > c0) upM += c * c - c0 * c0;
             }
-            this.loud[ch] = Math.max(loud, this.loud[ch] * keep);
-            if (bands) {
-                for (let i = 0; i < bands.length; i++) {
-                    let sum = 0;
-                    for (let k = bands[i].lo; k < bands[i].hi; k++) sum += RHYTHM_AMP[cur[k]];
-                    this.bandLevel[ch][i] = Math.max(sum / (bands[i].hi - bands[i].lo), this.bandLevel[ch][i] * keep);
-                }
-            }
-            this.history[ch][this.head].set(cur);
+            const n = k1 - k0 + 1;
+            m.l = l / n; m.r = r / n; m.one = one / n; m.same = same / n; m.apart = apart / n;
+            m.upL = upL / n; m.upR = upR / n; m.upM = upM / n;
+        };
+        // how wide the new sound is: its power in each channel against its power in the two as one
+        const widthOfNew = (upL, upR, upM) => {
+            const a = Math.sqrt(upL), b = Math.sqrt(upR);
+            return stereoWidth(Math.sqrt(upM), (a + b) / 2, Math.sqrt(upL + upR) / 2);
+        };
+        let loudL = 0, loudR = 0, allOne = 0, allSame = 0, allApart = 0, newL = 0, newR = 0, newM = 0;
+        for (let i = 0; i < this.ranges.length; i++) {
+            const r = this.ranges[i];
+            span(r.k0, r.k1);
+            this.rise[0][i] = m.upL; this.rise[1][i] = m.upR; this.rise[2][i] = m.upM;
+            this.level[0][i] = Math.max(m.l, this.level[0][i] * keep);
+            this.level[1][i] = Math.max(m.r, this.level[1][i] * keep);
+            this.sums[0][i] += (m.one - this.sums[0][i]) * ease;
+            this.sums[1][i] += (m.same - this.sums[1][i]) * ease;
+            this.sums[2][i] += (m.apart - this.sums[2][i]) * ease;
+            loudL = Math.max(loudL, m.l); loudR = Math.max(loudR, m.r);
+            const n = r.k1 - r.k0 + 1;
+            allOne += this.sums[0][i] * n; allSame += this.sums[1][i] * n; allApart += this.sums[2][i] * n;
+            newL += m.upL * n; newR += m.upR * n; newM += m.upM * n;
         }
+        this.loud[0] = Math.max(loudL, this.loud[0] * keep);
+        this.loud[1] = Math.max(loudR, this.loud[1] * keep);
+        if (bands) {
+            for (let i = 0; i < bands.length; i++) {
+                span(bands[i].lo, bands[i].hi - 1);
+                this.bandLevel[0][i] = Math.max(m.l, this.bandLevel[0][i] * keep);
+                this.bandLevel[1][i] = Math.max(m.r, this.bandLevel[1][i] * keep);
+                this.bandSums[0][i] += (m.one - this.bandSums[0][i]) * ease;
+                this.bandSums[1][i] += (m.same - this.bandSums[1][i]) * ease;
+                this.bandSums[2][i] += (m.apart - this.bandSums[2][i]) * ease;
+                if (Math.max(this.bandLevel[0][i], this.bandLevel[1][i]) > 0.03 * R.peak) this.bandLean[i] = stereoPan(this.bandLevel[0][i], this.bandLevel[1][i]);
+                this.bandSpread[i] = stereoWidth(this.bandSums[0][i], this.bandSums[1][i], this.bandSums[2][i]);
+                this.bandEven[i] = stereoEven(this.bandSums[1][i], this.bandSums[2][i]);
+            }
+        }
+        for (let ch = 0; ch < 3; ch++) this.history[ch][this.head].set(this.data[ch]);
         this.head = (this.head + 1) % RHYTHM_HISTORY;
 
-        const [A, B] = this.rise, BASS = 3;
+        const [A, B, M] = this.rise, BASS = 3;
         ['low', 'mid', 'high'].forEach((k, i) => {
             const r = R[k];
-            r.lean = stereoPan(this.level[0][i], this.level[1][i]);
+            // Where the sustained sound sits: read while there is some (within 20 dB of the range's recent
+            // peak, which is as far down as Rhythm follows a level), kept after — as a sound dies away the
+            // channel it is in sinks to the level of the one it is not in, and would read as the middle.
+            const most = Math.max(this.level[0][i], this.level[1][i]);
+            if (most > 0.1 * r.peak) r.lean = stereoPan(this.level[0][i], this.level[1][i]);
+            else if (r.lean === undefined) r.lean = 0;
+            // Can its place be told at all? Not that of a range with nothing of its own in it — what leaks into
+            // it from the others, a hiss: that far down both channels read alike, whatever is played. (A
+            // range with nothing in it has its peak held up at RHYTHM_REACH below the loudest one.)
+            r.sure = r.peak > 1.25 * RHYTHM_REACH * R.peak && r.peak > 20 * STEREO_EPS;
+            r.spread = stereoWidth(this.sums[0][i], this.sums[1][i], this.sums[2][i]);
+            r.even = stereoEven(this.sums[1][i], this.sums[2][i]);
             // a kick's punch shows in the range above it first (see Rhythm), so a low hit is read from both
-            const a = A[i] + (i === 0 ? A[BASS] : 0), b = B[i] + (i === 0 ? B[BASS] : 0);
-            if (r.struck || (now - r.last <= 70 && a + b > this.best[k])) { this.best[k] = a + b; r.pan = stereoPanPower(a, b); }
-            else if (r.pan === undefined) r.pan = 0;
+            const low = i === 0, a = A[i] + (low ? A[BASS] : 0), b = B[i] + (low ? B[BASS] : 0), one = M[i] + (low ? M[BASS] : 0);
+            if (r.struck || (now - r.last <= 70 && a + b > this.best[k])) {
+                this.best[k] = a + b;
+                r.pan = stereoPanPower(a, b);
+                r.wide = widthOfNew(a, b, one);
+            } else if (r.pan === undefined) { r.pan = 0; r.wide = 0; }
         });
-        R.pan = stereoPan(this.loud[0], this.loud[1]);
-        this.fluxPan = stereoPanPower(total[0], total[1]);
-        if (bands) for (let i = 0; i < bands.length; i++) this.bandLean[i] = stereoPan(this.bandLevel[0][i], this.bandLevel[1][i]);
+        // The sound as a whole: read while there is sound, kept through the silences between its hits (a
+        // drum that has just been played on the left has not moved to the middle because it is quiet now).
+        if (Math.max(this.loud[0], this.loud[1]) > 0.05 * Math.max(R.peak || 0, STEREO_EPS * 4)) {
+            R.pan = stereoPan(this.loud[0], this.loud[1]);
+            R.wide = stereoWidth(allOne, allSame, allApart);
+        } else if (R.pan === undefined) { R.pan = 0; R.wide = 0; }
+        this.fluxPan = stereoPanPower(newL, newR);
+        this.fluxWide = widthOfNew(newL, newR, newM);
     }
 }
 
@@ -2461,8 +2646,10 @@ class AudioAnalyzer {
         this.merged = null;
         this.stereo = null;              // StereoImage of the mix: where its sound sits between the channels
         this.bandLean = new Array(NUM_BANDS).fill(0);    // ... each display band (-1 left .. 1 right)
-        this.onsetPan = 0;               // ... the latest onset
-        this.pan = 0;                    // ... the sound as a whole
+        this.bandSpread = new Array(NUM_BANDS).fill(0);  // ... and how wide it is (0 one sound .. 1 unrelated in the two channels)
+        this.bandEven = new Array(NUM_BANDS).fill(1);    // ... and whether it is in both channels at the same moments
+        this.onsetPan = 0; this.onsetWide = 0;           // ... the latest onset
+        this.pan = 0; this.wide = 0;                     // ... the sound as a whole
         this.mixBus = null;              // GainNode summing every source into the analyser
         this._nextSourceId = 1;
         this.currentDeviceId = null;     // last mic device added (for device-picker highlight)
@@ -2978,9 +3165,9 @@ class AudioAnalyzer {
         const surround = AUDIO.SURROUND && !!this.stereo;
         if (surround) {
             this.stereo.update(this.rhythm, now, this.bandBinRanges);
-            for (let i = 0; i < NUM_BANDS; i++) this.bandLean[i] = this.stereo.bandLean[i];
-            if (this.onset) this.onsetPan = this.stereo.fluxPan;
-            this.pan = this.rhythm.pan;
+            for (let i = 0; i < NUM_BANDS; i++) { this.bandLean[i] = this.stereo.bandLean[i]; this.bandSpread[i] = this.stereo.bandSpread[i]; this.bandEven[i] = this.stereo.bandEven[i]; }
+            if (this.onset) { this.onsetPan = this.stereo.fluxPan; this.onsetWide = this.stereo.fluxWide; }
+            this.pan = this.rhythm.pan; this.wide = this.rhythm.wide;
         }
 
         // Each source's own rhythm (Mix can give each its own effect), and MIDI instruments, which the
@@ -3003,14 +3190,14 @@ class AudioAnalyzer {
         if (midi) {
             for (const N of midi) {
                 for (let i = 0; i < NUM_BANDS; i++) {
-                    if (N.bands[i] > this.bands[i]) this.bandLean[i] = N.pan || 0;
+                    if (N.bands[i] > this.bands[i]) { this.bandLean[i] = N.pan || 0; this.bandSpread[i] = 0; this.bandEven[i] = 1; }
                     this.bands[i] = Math.max(this.bands[i], N.bands[i]);
                     this.smoothedBands[i] = Math.max(this.smoothedBands[i], N.bands[i]);
                 }
-                if (N.volume > this.volume) this.pan = N.pan || 0;
+                if (N.volume > this.volume) { this.pan = N.pan || 0; this.wide = 0; }
                 this.volume = Math.max(this.volume, N.volume);
                 this.smoothedVolume = Math.max(this.smoothedVolume, N.volume);
-                if (N.onset && now - this.lastOnsetTime > AUDIO.ONSET_COOLDOWN_MS) { this.onset = true; this.lastOnsetTime = now; this.onsetPan = N.pan || 0; }
+                if (N.onset && now - this.lastOnsetTime > AUDIO.ONSET_COOLDOWN_MS) { this.onset = true; this.lastOnsetTime = now; this.onsetPan = N.pan || 0; this.onsetWide = 0; }
             }
             const heard = this.sources.some(s => s.kind !== 'midi') ? [this.rhythm, ...midi] : midi;
             this.main = mergeRhythms(this.merged || (this.merged = {}), heard);
@@ -3170,17 +3357,17 @@ function mergeRhythms (out, list) {
     for (const k of ['low', 'mid', 'high', 'bass']) {
         const o = out[k] || (out[k] = { name: k });
         let struck = false, hit = 0, env = 0, level = 0, last = -1e9, strength = 0, struckStrength = 0;
-        let pan = 0, lean = 0;       // where it sits between left and right: its latest hit, its loudest sustained sound
+        let pan = 0, wide = 0, lean = 0, spread = 0, even = 1, sure = true;      // where it sits between left and right and how wide it is: its latest hit, its loudest sustained sound
         for (const R of list) {
             const r = R[k];
             if (r.struck) { struck = true; struckStrength = Math.max(struckStrength, r.strength); }
             hit += r.hit; env = Math.max(env, r.env);
-            if (r.level > level) { level = r.level; lean = r.lean || 0; }
-            if (r.last > last) { last = r.last; strength = r.strength; pan = r.pan || 0; }
+            if (r.level > level) { level = r.level; lean = r.lean || 0; spread = r.spread || 0; even = r.even === undefined ? 1 : r.even; sure = r.sure !== false; }
+            if (r.last > last) { last = r.last; strength = r.strength; pan = r.pan || 0; wide = r.wide || 0; }
         }
         o.struck = struck; o.hit = hit; o.env = env; o.level = level; o.last = last;
         o.strength = struck ? struckStrength : strength;
-        o.pan = pan; o.lean = lean;
+        o.pan = pan; o.wide = wide; o.lean = lean; o.spread = spread; o.even = even; o.sure = sure;
     }
     let lead = list[0];
     for (const R of list) if (R.low.last > lead.low.last) lead = R;
@@ -3189,7 +3376,8 @@ function mergeRhythms (out, list) {
     out.drop = list.some(R => R.drop);
     out.quiet = Math.min(...list.map(R => R.quiet));
     out.loudness = Math.max(...list.map(R => R.loudness));
-    out.pan = list.reduce((best, R) => R.loudness > best.loudness ? R : best, list[0]).pan || 0;
+    const loudest = list.reduce((best, R) => R.loudness > best.loudness ? R : best, list[0]);
+    out.pan = loudest.pan || 0; out.wide = loudest.wide || 0;
     out.dt = list[0].dt;
     out.beat = list.reduce((n, R) => n + R.beat, 0);
     out.kickEvery = lead.kickEvery; out.kickJitter = lead.kickJitter;
@@ -3226,8 +3414,9 @@ const AUDIO = {
     ONSET_COOLDOWN_MS: 365,   // min gap between consecutive onsets
     ONSET_BURST_BASE: 3,      // splats per onset, baseline
     ONSET_BURST_GAIN: 4.5,    // extra splats per unit of smoothed volume
-    SURROUND: false,          // draw the left channel on one side of the screen and the right on the other
+    SURROUND: false,          // lay the picture out the way the sound is: the middle in the middle, the sides on the sides
     SURROUND_CONTRAST: 0.6,   // how small a level difference between the channels already puts a sound on one side
+    SURROUND_SPREAD: 0.6,     // how much of what sits in the middle is played at the sides too (0: only what the recording puts there)
 };
 
 // Soft-saturating brightness curve. Input: energy ≥ 0. Output: ∈ [0, gain).
@@ -3504,15 +3693,26 @@ function applyAudioInputs (audio) {
     // The choreographed modes are driven by rhythm events instead of band levels. On a GPU
     // that cannot link their shaders they fall back to the code below: most to their plain
     // versions, SMOKE, INK, RAINBOW, RANDOM and MIX to the stationary anchors.
+    stageFrame++;
     if (RIGS[currentTrajectory] && audio.rhythm && stampsLinked) { runRig(audio); return; }
     rigCurl = 0;
     if (AUDIO.SURROUND) {
-        // Surround: each channel's share of every band, on its own side of the screen
-        const views = surroundViews(), seed = (Math.random() * 4294967296) >>> 0;
+        // Surround: the three parts of the stage, each with its share of every band (see SURROUND)
+        const stage = mainStage || (mainStage = newStage());
+        if (audio.mainRhythm) stageFollow(stage, audio.mainRhythm, audio.mainRhythm.dt);
+        if (audio.onset) { stage.onsetSide = -stage.onsetSide; stage.onset = stage.onsetSide * SPREAD_ONSET * stage.room; }
+        const heard = [0, 1, 2].map(part => partBands(audio, part, stage));
+        let middle = 0, sides = 0;
+        audio.smoothedBands.forEach((v, i) => {
+            const S = stageShares(away(audio.bandLean[i], stage.q), audio.bandSpread[i]);
+            middle = Math.max(middle, v * (1 - audio.bandSpread[i]) * S[0] * together(audio.bandEven[i], stage.q)); sides = Math.max(sides, v * Math.max(S[1], S[2]));
+        });
+        stageOpen(stage, middle, sides, audio.mainRhythm ? audio.mainRhythm.dt : 1 / 60);
+        const views = surroundViews(stage.q, stage.open), seed = (Math.random() * 4294967296) >>> 0;
         try {
-            for (let side = 0; side < 2; side++) {
-                stageView = views[side];
-                withSeed(seed, () => bandInputs(sideBands(audio, side)));
+            for (let part = 0; part < 3; part++) {
+                stageView = views[part];
+                withSeed(seed, () => bandInputs(heard[part]));
             }
         } finally { stageView = null; }
         return;
@@ -3693,64 +3893,236 @@ function audioBurst (amount, audio, gain) {
 // bars, or two or three at once (see playLayer).
 // ============================================================
 let rigState = null;        // the active rig's memory; rebuilt whenever the trajectory changes
+// The stages (see SURROUND). A stage belongs to the sound that is followed, not to the effect that
+// follows it: the one for the mix as a whole is shared by whatever plays it — a rig, the layers of
+// MIX and RANDOM as they come and go, the band splats — and a source that is followed on its own
+// (MIX with instruments) has its own. So a new effect finds the picture where the last one left it.
+let mainStage = null;
+const ownStages = new WeakMap();        // a source's rhythm -> its stage
+let stageFrame = 0;                     // counts frames: a stage several layers share is brought up to date once a frame
 
 // ============================================================
-// SURROUND — the two channels, side by side.
+// SURROUND — the stereo stage: left, middle, right.
 //
-// With Surround on, the picture is a stereo image you can see: the left channel
-// draws the left half of the screen and the right channel the right half, as
-// mirror images of each other (on an upright screen: left the top half, right
-// its reflection below). Whatever is drawn — a rig, a layer of MIX or RANDOM,
-// the band splats — is drawn twice, once in each half (stageView), each time
-// following that channel's share of the music (sideRhythm, sideBands): a sound
-// in the middle of the mix shows the same on both sides, so the picture is
-// symmetric; one mixed to the left lights the left side only; one that moves
-// across the mix crosses the screen. Both halves are given the same random
-// numbers (withSeed), which is what makes the middle of the mix a true mirror
-// image. Where things sit is measured by StereoImage; a source can also be
-// placed by hand (its pan, in Sources).
+// With Surround on, the picture is laid out the way the sound is: a main picture
+// in the middle, over the whole screen, as it is without Surround, and a wing
+// at each side of it — a small picture of its own at the left edge of the
+// screen and its mirror image at the right edge. All three are whatever is
+// being played — a rig, a layer of MIX or RANDOM, the band splats — drawn for
+// its share of the music (stageHear, partBands): the same hits at the same
+// moments, each as strong as that part's share of it.
+//
+// Whose is what (stageShares): the middle of the mix — what is the same in both
+// channels: usually the kick, the bass, a voice — is the main part's. What is
+// more on one side than the other is that wing's, the more so the further over
+// it is, and the main part's by as much less. What is wide (as loud left as
+// right, but not the same sound: a pad, a room) is on both wings as well as in
+// the middle.
+//
+// The main part stays with the middle-most of the sound (stageFollow). When all
+// of it is on one side — a source panned by hand, a mix that leans — the main
+// picture slides there, shrinking into that half as it goes, and "to the side"
+// is then counted from where it is. And when there is nothing in the middle but
+// something on both sides — two players, one left and one right — the wings
+// take the screen between them, half each (stageOpen).
+//
+// Spread (the panel's Surround spread) plays the middle of the mix on the wings
+// too, the way a recording is spread over more speakers than it was made for:
+// the kick and what is sustained on both wings at once, quieter than in the
+// middle; each hat on one wing and the next on the other; notes and snares
+// likewise, less of them. The main picture loses nothing by it. With spread a
+// mono source fills the stage; without it the wings show only what the
+// recording itself has on its sides.
+//
+// On an upright screen the wings are at the top of the screen (left) and at
+// the bottom (right). Where things sit and how wide they are is measured by
+// StereoImage; a source can also be placed by hand (its pan, in Sources). All
+// parts are given the same random numbers (withSeed), so the two wings are
+// true mirror images of each other for a sound that is the same on both sides.
 // ============================================================
-const SURROUND_GAIN = 1;    // each side's dye, against the same rig drawn once over the whole screen
+// What spread gives the wings of a sound in the middle, at full spread:
+const SPREAD_BOTH = { low: 0.5, mid: 0, high: 0 };          // of a hit, to both wings at once: the kick, and the bass
+const SPREAD_HIT = { low: 0, mid: 0.7, high: 1 };           // of a hit, to one wing, the other one next time: notes, hats
+const SPREAD_SNARE = 0.5;                                   // of a snare, likewise
+const SPREAD_LEVEL = { low: 0.5, mid: 0.6, high: 0.8 };     // of a sustained sound, to both wings
+const SPREAD_BAND = [0.5, 0.5, 0.6, 0.6, 0.8, 1];           // the same for the six display bands
+const SPREAD_ONSET = 0.6;                                   // of an onset (the band splats' bursts), to one wing in turn
 
-// the two halves: [left channel, right channel]
-// Side by side, what one half draws may run on into the other: a ring spreads across the whole screen,
-// like the sound of one speaker. One above the other, each keeps to its half (clip): the lower one
-// is the upper one's reflection, and a reflection ends at the waterline — which also hides what a
-// rig keeps below its floor (the rest of the rainbow's circle).
-function surroundViews () {
-    return canvas.width >= canvas.height
-        ? [{ x0: 0, y0: 0, w: 0.5, h: 1, fx: false, fy: false, s: 1 }, { x0: 0.5, y0: 0, w: 0.5, h: 1, fx: true, fy: false, s: 1 }]
-        : [{ x0: 0, y0: 0.5, w: 1, h: 0.5, fx: false, fy: false, s: 0.5, clip: true }, { x0: 0, y0: 0, w: 1, h: 0.5, fx: false, fy: true, s: 0.5, clip: true }];
-}
-
-// How much of something at `pan` (-1 left .. 1 right) a side gets: all of it up to the middle, then less.
-function sideGain (pan, side) {
-    return side ? (pan >= 0 ? 1 : 1 + pan) : (pan <= 0 ? 1 : 1 - pan);
-}
-
-// A rhythm as one side hears it: the same hits at the same moments, each as strong as that side's
-// share of it. (A hit that is not on this side at all still happens, at no strength: both sides then
-// keep the same count of beats, and stay mirror images when the sound comes back to the middle.)
-function sideRhythm (R, side) {
-    const out = Object.create(R);
-    for (const k of ['low', 'mid', 'high']) {
-        const r = R[k], hit = sideGain(r.pan || 0, side);
-        out[k] = { name: k, struck: r.struck, last: r.last, hit: r.hit * hit, strength: r.strength * hit, env: r.env * hit, level: r.level * sideGain(r.lean || 0, side) };
+// The three parts: [main, left wing, right wing]. q: where the main part is, -1 (the left half) .. 0 (the
+// whole screen) .. 1 (the right half). A wing is a column at its edge of the screen — 0.3 of the width
+// on a 16:9 screen, never narrower for its height than a phone held upright — and the right one is
+// the left one's mirror image: the main picture stands between them the way a centre speaker stands
+// between the left and the right one. A rig lays itself out for the shape of its part, and what it
+// draws there is scaled with it (s): its stamps as much smaller, its pushes as much weaker, as the
+// figure is — a wing is a small model of the picture, and stirs the water no more than its size.
+// What one part draws may run on into the next: a ring spreads across the whole screen, like the
+// sound of one speaker.
+// On an upright screen the wings are bands across it: the right wing stands on the bottom edge, the
+// left wing is its mirror image and hangs from the top edge. There the main part, when it goes to
+// one side, takes the upper or the lower half and keeps to it (clip): its floor is then in the middle
+// of the screen, and what a rig keeps below its floor (the rest of the rainbow's circle) would show.
+// open: how empty the middle is (see stageOpen), 0 .. 1. With nothing there — two instruments, one
+// on each side — the wings take the screen between them, half each.
+const WING_UPRIGHT = 0.3;       // on an upright screen: how much of the height each wing has
+function surroundViews (q, open = 0) {
+    const a = Math.abs(q), wide = canvas.width / canvas.height;
+    if (wide >= 1) {
+        const least = Math.min(0.5, Math.max(0.3, 0.5 / wide)), w = least + (0.5 - least) * open, m = 1 - 0.5 * a;
+        return [
+            { x0: Math.max(0, q) * 0.5, y0: 0, w: m, h: 1, fx: false, fy: false, s: Math.min(1, m * wide) },
+            { x0: 0, y0: 0, w, h: 1, fx: false, fy: false, s: Math.min(1, w * wide) },
+            { x0: 1 - w, y0: 0, w, h: 1, fx: true, fy: false, s: Math.min(1, w * wide) },
+        ];
     }
-    const snare = sideGain(R.mid.pan || 0, side);
-    out.snare = R.snare > 0 ? Math.max(1e-4, R.snare * snare) : 0;
-    out.snareEnv = R.snareEnv * snare;
-    out.loudness = R.loudness * sideGain(R.pan || 0, side);
-    out.drop = R.drop && sideGain(R.low.pan || 0, side) > 0.3;
-    return out;
+    const h = 1 - 0.5 * a, w = WING_UPRIGHT + (0.5 - WING_UPRIGHT) * open;
+    return [
+        { x0: 0, y0: q < 0 ? 0.5 * a : 0, w: 1, h, fx: false, fy: false, s: h, clip: a > 0.001 },
+        { x0: 0, y0: 1 - w, w: 1, h: w, fx: false, fy: true, s: w },
+        { x0: 0, y0: 0, w: 1, h: w, fx: false, fy: false, s: w },
+    ];
 }
 
-// The band levels as one side hears them (see bandInputs).
-function sideBands (audio, side) {
+// What a stage remembers from frame to frame: where its main part is, which wing spread gave the last
+// hit of each kind to, what each part has of each range's current hit (see stageHear), how long each
+// part has had nothing to play, and how empty the middle is.
+function newStage () {
+    const mine = () => ({ strength: 0, env: 0, open: 0 });
+    return { frame: -1, q: 0, want: 0, room: 0, there: { low: 0, mid: 0, high: 0 }, at: { low: 0, mid: 0, high: 0 },
+             side: { mid: 1, high: 1 }, to: { low: 0, mid: 0, high: 0 }, snare: 0, onsetSide: 1, onset: 0, idle: [0, 0, 0],
+             mine: [0, 1, 2].map(() => ({ low: mine(), mid: mine(), high: mine(), snareEnv: 0 })), rhythm: [null, null, null],
+             has: [0, 0], open: 0 };
+}
+
+// Where the main part goes: to the middle-most of the sound. Each range is where its latest hit or
+// its sustained sound put it, and counts for a couple of seconds after it was last heard, so the
+// main part does not run after single hits. With something in the middle, or sound on both sides, it
+// stays in the middle — which is where it is for nearly all recorded music, whose bass sits there.
+// With everything on one side (a source panned by hand, a mix that leans) it goes to the nearest of
+// it, at a walk.
+function stageFollow (stage, R, dt) {
+    let least = 1, most = -1, any = false;
+    for (const k of ['low', 'mid', 'high']) {
+        const r = R[k], now = r.sure === false ? 0 : Math.max(r.level, Math.min(1, r.env));     // a range whose place cannot be told has no say
+        stage.there[k] = Math.max(now, stage.there[k] * Math.exp(-dt / 2));
+        if (now > 0.05) stage.at[k] = r.env > 0.3 ? (r.pan || 0) : (r.lean || 0);
+        if (stage.there[k] > 0.2) { any = true; least = Math.min(least, stage.at[k]); most = Math.max(most, stage.at[k]); }
+    }
+    if (any) {
+        const inner = least > 0 ? least : most < 0 ? most : 0;
+        stage.want = Math.sign(inner) * Math.max(0, Math.abs(inner) - 0.08) / 0.92;        // not for the small leans of an ordinary mix
+    }
+    stage.q += (stage.want - stage.q) * (1 - Math.exp(-dt / 0.3));
+    if (stage.want === 0 && Math.abs(stage.q) < 0.002) stage.q = 0;
+    stage.room = AUDIO.SURROUND_SPREAD * (1 - Math.abs(stage.q));       // a sound put to one side by hand is not thrown back across
+}
+
+// How much of a sound each of [main, left wing, right wing] has, for one `pan` away from the main part
+// (-1 left .. 1 right) and `wide` across. One sound in the middle is all the main part's; the further
+// to one side it is, the less of it is the main part's and the more that wing's. What is wide is on
+// both wings as well — as well, not instead: a wide sound is heard all across the stage, the middle
+// included, so the main picture loses nothing by it.
+const SHARES = [0, 0, 0];
+function stageShares (pan, wide) {
+    const l = pan <= 0 ? 1 : 1 - pan, r = pan >= 0 ? 1 : 1 + pan, main = Math.min(l, r);
+    SHARES[0] = main; SHARES[1] = l - (1 - wide) * main; SHARES[2] = r - (1 - wide) * main;
+    return SHARES;
+}
+// The same for a hit, of which spread gives `to` to one wing as well (negative: the left one), the
+// more the nearer the middle the hit is.
+function hitShares (pan, wide, to) {
+    const S = stageShares(pan, wide);
+    if (to) { const i = to < 0 ? 1 : 2; S[i] = Math.max(S[i], Math.abs(to) * Math.max(0, 1 - 2 * Math.abs(pan))); }
+    return S;
+}
+const away = (pan, q) => Math.max(-1, Math.min(1, pan - q));       // a place, counted from the main part
+// Whether a sustained sound that leans to neither side really is where the main part is: in both
+// channels at the same moments (see StereoImage: even) — unless the main part has gone to one side
+// itself, where a sound is in one channel only.
+const together = (even, q) => { const e = even === undefined ? 1 : even; return e + (1 - e) * Math.abs(q); };
+
+// How empty the middle is (stage.open, 0 .. 1): the recording has something on its sides and next to
+// nothing that is common to both channels, for a while. middle, sides: how much there is of each
+// right now, 0 .. 1.
+function stageOpen (stage, middle, sides, dt) {
+    const keep = Math.exp(-dt / 1.2);
+    stage.has[0] = Math.max(middle, stage.has[0] * keep);
+    stage.has[1] = Math.max(sides, stage.has[1] * keep);
+    const empty = stage.has[1] > 0.2 ? Math.max(0, 1 - stage.has[0] / (0.5 * stage.has[1])) : 0;
+    stage.open += (empty - stage.open) * (1 - Math.exp(-dt / 0.7));
+    if (empty === 0 && stage.open < 0.002) stage.open = 0;
+}
+
+// The rhythm as each part hears it (stage.rhythm[part]): the same hits at the same moments, each as
+// strong as the part's share of it.
+// Where a hit sits is still being found out in the moment after it is called, like its size (see
+// Rhythm and StereoImage: on the frame of the call only its first milliseconds have been heard). So
+// a part's share of a hit is settled the way the hit's size is: it has what it was given when the
+// hit was called, and for the 70 ms after it can be given more, never less. A hit that turns out to
+// sit further to one side than it first seemed then arrives in that wing a frame late, and nothing a
+// rig has already started for it has to be taken back.
+// A hit that is none of a part's still happens there, at next to no strength (never none: rigs
+// divide by a hit's first size): every part then keeps the same count of beats, and the wings stay
+// mirror images of each other.
+const HIT_NONE = 1e-4;
+// A hit's weight in a rig goes with its strength to the power 1.5 (see c.hit): a part with half of a
+// hit hears it at this much of its strength, and so draws it at half its weight — the parts of a
+// hit add up to the whole of it, wherever it sits.
+const HIT_SHARE = 1 / 1.5;
+const HIT_RELEASE = { low: 0.3, mid: 0.2, high: 0.1 };          // as RHYTHM_RANGES: how fast a hit's envelope lets go, seconds
+function stageHear (stage, R) {
+    const q = stage.q, dt = R.dt;
+    for (let part = 0; part < 3; part++) {
+        const mine = stage.mine[part], out = Object.create(R);
+        let most = 0;
+        for (const k of ['low', 'mid', 'high']) {
+            const r = R[k], m = mine[k];
+            const share = hitShares(away(r.pan || 0, q), Math.max(r.wide || 0, SPREAD_BOTH[k] * stage.room), stage.to[k])[part];
+            const level = stageShares(away(r.lean || 0, q), Math.max(r.spread || 0, SPREAD_LEVEL[k] * stage.room))[part];
+            const want = r.strength * Math.pow(share, HIT_SHARE);
+            let hit = 0;
+            m.env *= Math.exp(-dt / HIT_RELEASE[k]);
+            m.open -= dt;
+            if (r.struck) { m.open = 0.07; m.strength = hit = Math.max(HIT_NONE, want); }
+            else if (m.open > 0 && want > m.strength) { hit = want - m.strength; m.strength = want; }
+            if (m.open > 0 && m.strength > m.env) m.env = m.strength;
+            out[k] = { name: k, struck: r.struck, last: r.last, hit, strength: m.strength, env: m.env, level: r.level * level };
+            most = Math.max(most, share, level);
+        }
+        // the snare is called once, a frame or so into its hit, when where it sits is known
+        mine.snareEnv *= Math.exp(-dt / 0.16);
+        out.snare = R.snare > 0 ? Math.max(HIT_NONE, R.snare * Math.pow(hitShares(away(R.mid.pan || 0, q), R.mid.wide || 0, stage.snare)[part], HIT_SHARE)) : 0;
+        if (out.snare > mine.snareEnv) mine.snareEnv = out.snare;
+        out.snareEnv = mine.snareEnv;
+        // How loud the part is: as loud as the whole where the whole is, a wing at least as loud as what it
+        // has most of — and, with spread, never silent.
+        const whole = away(R.pan || 0, q);
+        const share = part ? Math.max(stageShares(whole, R.wide || 0)[part], most, 0.7 * stage.room) : Math.max(1 - Math.abs(whole), most);
+        out.loudness = R.loudness * Math.min(1, share);
+        out.drop = R.drop && mine.low.strength > 0.6 * R.low.strength;        // the drop is big whatever the kick: only where most of the kick is
+        stage.rhythm[part] = out;
+    }
+    // What the recording itself has in the middle and on its sides: not what spread adds, and for once
+    // counting a wide sound as the sides' alone (two unrelated sounds have nothing in the middle), and
+    // a sustained sound for the middle only as far as both channels have it at the same moments.
+    let middle = 0, sides = 0;
+    for (const k of ['low', 'mid', 'high']) {
+        const r = R[k], hit = Math.min(1, r.env), wide = r.wide || 0, spread = r.spread || 0;
+        let S = stageShares(away(r.pan || 0, q), wide);
+        middle = Math.max(middle, hit * (1 - wide) * S[0]); sides = Math.max(sides, hit * Math.max(S[1], S[2]));
+        S = stageShares(away(r.lean || 0, q), spread);
+        middle = Math.max(middle, r.level * (1 - spread) * S[0] * together(r.even, q)); sides = Math.max(sides, r.level * Math.max(S[1], S[2]));
+    }
+    stageOpen(stage, middle, sides, dt);
+}
+
+// The band levels as one part hears them (see bandInputs).
+function partBands (audio, part, stage) {
+    const q = stage.q, whole = away(audio.pan, q);
     return {
-        smoothedBands: audio.smoothedBands.map((v, i) => v * sideGain(audio.bandLean[i], side)),
-        smoothedVolume: audio.smoothedVolume * sideGain(audio.pan, side),
-        onset: audio.onset && sideGain(audio.onsetPan, side) > 0.3,
+        smoothedBands: audio.smoothedBands.map((v, i) =>
+            v * stageShares(away(audio.bandLean[i], q), Math.max(audio.bandSpread[i], SPREAD_BAND[i] * stage.room))[part]),
+        smoothedVolume: audio.smoothedVolume * (part ? Math.max(stageShares(whole, audio.wide)[part], 0.7 * stage.room) : 1 - Math.abs(whole)),
+        onset: audio.onset && hitShares(away(audio.onsetPan, q), audio.onsetWide, stage.onset)[part] > 0.3,
     };
 }
 
@@ -3767,26 +4139,44 @@ function withSeed (seed, fn) {
     try { return fn(); } finally { Math.random = random; }
 }
 
-// One rig for one frame, once on each side (see SURROUND). holder keeps its two memories
-// (holder.sides); R is the rhythm it follows; gain scales its dye; onKick: it starts on the kick
-// being counted right now, and gets that kick. Returns the curl it asked for.
-function playSides (c, holder, name, R, gain = 1, onKick = false) {
-    const views = surroundViews(), seed = (Math.random() * 4294967296) >>> 0;
+// One rig for one frame, as the three parts of the stage (see SURROUND). holder keeps their memories
+// (holder.parts); R is the rhythm it follows — own: a source's own rhythm, when that is what it
+// follows, and not the mix; gain scales its dye; onKick: it starts on the kick being counted right
+// now, and gets that kick. Returns the curl it asked for.
+function playParts (c, holder, name, R, gain = 1, onKick = false, own = null) {
+    let stage = own ? ownStages.get(own) : mainStage;
+    if (!stage) { stage = newStage(); if (own) ownStages.set(own, stage); else mainStage = stage; }
+    if (stage.frame !== stageFrame) {
+        stage.frame = stageFrame;
+        stageFollow(stage, R, R.dt);
+        // spread: each hit in the middle is given to the other wing than the last of its kind
+        for (const k of ['mid', 'high']) if (R[k].struck) { stage.side[k] = -stage.side[k]; stage.to[k] = stage.side[k] * SPREAD_HIT[k] * stage.room; }
+        if (R.mid.struck) stage.snare = stage.side.mid * SPREAD_SNARE * stage.room;
+        stageHear(stage, R);
+        // how long each part has had nothing to play
+        for (let part = 0; part < 3; part++) {
+            const heard = stage.rhythm[part];
+            const busy = Math.max(heard.low.level, heard.mid.level, heard.high.level, heard.low.env, heard.mid.env, heard.high.env, heard.snare, heard.drop ? 1 : 0);
+            stage.idle[part] = busy > 0.02 ? 0 : stage.idle[part] + R.dt;
+        }
+    }
+    const views = surroundViews(stage.q, stage.open), seed = (Math.random() * 4294967296) >>> 0;
     const kept = { S: c.S, R: c.R, dt: c.dt, step: c.step, F: c.F, gain: c.gain, punch: c.punch, duck: c.duck, seen: c.seen, aspect: c.aspect };
     let curl = 0;
     try {
-        if (!holder.sides) {
-            holder.sides = views.map(view => {
+        if (!holder.parts) {
+            holder.parts = views.map(view => {
                 stageView = view;
                 return withSeed(seed, () => Object.assign({ name, jets: [], strokes: [], sweeps: [] }, RIGS[name].init()));
             });
         }
-        for (let side = 0; side < 2; side++) {
-            const heard = sideRhythm(R, side);
+        for (let part = 0; part < 3; part++) {
+            const heard = stage.rhythm[part];
+            if (stage.idle[part] > 2.5) continue;         // a part with nothing to play is left alone, once what it last drew has had time to end
             rigFollow(c, onKick ? retrigger(heard) : heard);
-            c.S = holder.sides[side];
-            c.gain *= gain * SURROUND_GAIN;
-            const view = stageView = views[side];
+            c.S = holder.parts[part];
+            c.gain *= gain;
+            const view = stageView = views[part];
             c.aspect = viewAspect();
             rigCurl = 0;
             if (view.clip) { flushStamps(); stampClip = [view.x0, view.y0, view.x0 + view.w, view.y0 + view.h]; }
@@ -3924,8 +4314,229 @@ function runRipples (c, list) {
         if (u >= 1) { list.splice(i, 1); continue; }
         const rad = (p.base == null ? 0.02 : p.base) + p.reach * (1 - Math.pow(1 - u, 2.2));
         const v = softColor(p.amp * Math.pow(1 - u, 2.2) * 1.3, c.gain * p.glow, AUDIO.COLOR_KNEE);
-        if (v > 0.0005) ringDye(p.x, p.y, rad, rigColor(v, p.hue), c.r * p.thick, rad - p.rad, [p.last > 0 ? -(p.last / v) * (1 - p.wake) * kept : 0, 0, 0]);
+        const view = stageView;
+        if (v > 0.0005 && !view) ringDye(p.x, p.y, rad, rigColor(v, p.hue), c.r * p.thick, rad - p.rad, [p.last > 0 ? -(p.last / v) * (1 - p.wake) * kept : 0, 0, 0]);
+        else if (v > 0.0005) {
+            // In a part of the stage (see SURROUND), which may have moved since the last frame: the ring it
+            // drew then is taken back where it was drawn, and the new one drawn where the part is now.
+            const col = rigColor(v, p.hue), back = p.last > 0 && p.seen ? -(p.last / v) * (1 - p.wake) * kept : 0;
+            const x = view.x0 + view.w * (view.fx ? 1 - p.x : p.x), y = view.y0 + view.h * (view.fy ? 1 - p.y : p.y);
+            const size = rad * view.s, variance = correctRadius(c.r * p.thick / 100.0) * view.s * view.s, was = p.seen;
+            if (back && (Math.abs(was.x - x) + Math.abs(was.y - y) > 1e-7 || Math.abs(was.variance - variance) > 1e-9 * variance || Math.abs(was.size - p.rad * view.s) > 1e-7)) {
+                stamp(STAMP_RING, was.x, was.y, was.size, 3.5 * Math.sqrt(was.variance), { r: col.r * back, g: col.g * back, b: col.b * back }, was.variance, 0, 0, 0, 0);
+                stamp(STAMP_RING, x, y, size, 3.5 * Math.sqrt(variance), col, variance, 0, 0, 0, 0);
+            } else stamp(STAMP_RING, x, y, size, 3.5 * Math.sqrt(variance), col, variance, (rad - p.rad) * view.s, back, 0, 0);
+            p.seen = { x, y, size, variance };
+        }
+        if (!(v > 0.0005)) p.seen = null;
         p.last = v > 0.0005 ? v : 0; p.rad = rad;
+    }
+}
+
+// ============================================================
+// WATER — the pond the Blink mode drips into.
+//
+// The surface of a pond is kept as a field of heights (water.field: r = how
+// high the water stands at a cell, g = how fast that is changing) and moved
+// the way water moves: every cell is pulled towards the mean of its
+// neighbours. So a disturbance spreads as rings, rings pass through one
+// another and add up where they cross, short ripples die sooner than long
+// ones, and all of them die away with time and at the edge of the screen,
+// where the pond goes on. (The wave equation, stepped a few times a frame.
+// Lengths are in short sides of the screen.)
+//
+// A drop (waterDrop) pushes the water down where it lands — a dip with a rim
+// round it, as much water going up as down — and the dip springs back,
+// overshoots and settles: the middle bobs up and down a few times, quicker
+// for a small drop, and every bob sends a ring out. That is why a drop
+// leaves a train of rings, close together and fading, and not one.
+//
+// The display shaders draw the surface over the picture (WATER in
+// displayShaderSource and surfaceShaderSource): light and dark by the slope
+// of the water, and the picture under it shifted by the same slope.
+// The pond shows while a mode keeps it (pond(), every frame: water.amount)
+// and goes a moment after; while it does not show, none of this runs.
+// ============================================================
+const WATER = {
+    ROWS: isMobile() ? 224 : 320,       // cells across the short side of the screen
+    SPEED: 0.45,                        // how fast a ring travels, short sides a second
+    CALM: 1.5,                          // seconds in which a ring dies to a third
+    LINGER: 0.5,                        // seconds the pond stays whole after it was last asked for (see pond), before it goes
+    SHORE: 0.06,                        // how far in from the edge the water starts to be let out
+    RELIEF: 0.009,                      // how steep the display takes the water to be: slope per height difference over a short side
+    BEND: 0.035,                        // how far a slope shifts the picture under it, short sides per unit slope
+};
+const WATER_BATCH = Math.max(1, Math.min(8, gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS) - 8));
+
+const waterStepProgram = new Program(baseVertexShader, compileShader(gl.FRAGMENT_SHADER, `
+    precision highp float;
+    precision highp sampler2D;
+
+    varying vec2 vUv;
+    varying vec2 vL;
+    varying vec2 vR;
+    varying vec2 vT;
+    varying vec2 vB;
+    uniform sampler2D uWater;
+    uniform vec4 move;          // x: the pull towards the neighbours, y: the pull back to level, z: how much of the motion is kept, w: the time step
+    uniform vec2 shore;         // how many times the shore's width fits into the screen, across and up
+
+    void main () {
+        vec2 w = texture2D(uWater, vUv).xy;
+        float around = texture2D(uWater, vL).x + texture2D(uWater, vR).x + texture2D(uWater, vT).x + texture2D(uWater, vB).x - 4.0 * w.x;
+        float rate = (w.y + around * move.x - w.x * move.y) * move.z;
+        float height = w.x + rate * move.w + around * 0.01;         // (the last: ripples a few cells long smooth out soonest)
+        // the pond goes on beyond the screen: what reaches the edge is let out, not sent back
+        vec2 e = min(vUv, 1.0 - vUv) * shore;
+        float gone = 1.0 - clamp(min(e.x, e.y), 0.0, 1.0);
+        float keep = 1.0 - 0.12 * gone * gone;
+        gl_FragColor = vec4(height * keep, rate * keep, 0.0, 1.0);
+    }
+`));
+const waterDropProgram = new Program(baseVertexShader, compileShader(gl.FRAGMENT_SHADER, `
+    precision highp float;
+    precision highp sampler2D;
+
+    varying vec2 vUv;
+    uniform sampler2D uWater;
+    uniform float aspectRatio;
+    uniform int count;
+    uniform vec4 drops[${WATER_BATCH}];     // x, y, 1 / (2 * width^2) with the width in screen heights, how far the water is pushed up (down: negative)
+
+    void main () {
+        vec2 w = texture2D(uWater, vUv).xy;
+        float push = 0.0;
+        for (int i = 0; i < ${WATER_BATCH}; i++) {
+            if (i >= count) break;
+            vec4 d = drops[i];
+            vec2 p = vUv - d.xy;
+            p.x *= aspectRatio;
+            float q = dot(p, p) * d.z;
+            if (q > 9.0) continue;
+            push += d.w * (1.0 - q) * exp(-q);          // a dip with a rim round it: as much water goes up as down
+        }
+        gl_FragColor = vec4(w.x + push, w.y, 0.0, 1.0);
+    }
+`));
+const waterLinked = [waterStepProgram, waterDropProgram].every(p => gl.getProgramParameter(p.program, gl.LINK_STATUS));
+const waterBatch = new Float32Array(WATER_BATCH * 4);
+
+// Whether there is a pond on this GPU: its own two shaders, and the display's with the water in it.
+function waterReady () {
+    if (waterDisplay === null) {
+        waterDisplay = waterLinked && useVariant(displayMaterial, ['WATER']);
+        updateKeywords();
+    }
+    return waterDisplay;
+}
+
+// The pond, made or brought to the size of the screen, and kept showing.
+function pond () {
+    const res = getResolution(WATER.ROWS);
+    if (!water) water = { field: null, drops: [], amount: 0, since: 0, wet: false };
+    if (!water.field || water.field.width !== res.width || water.field.height !== res.height) {
+        const rg = ext.formatRG, filtering = ext.supportLinearFiltering ? gl.LINEAR : gl.NEAREST;
+        gl.disable(gl.BLEND);
+        water.field = water.field ? resizeDoubleFBO(water.field, res.width, res.height, rg.internalFormat, rg.format, ext.halfFloatTexType, filtering)
+                                  : createDoubleFBO(res.width, res.height, rg.internalFormat, rg.format, ext.halfFloatTexType, filtering);
+    }
+    water.since = 0;
+    return water;
+}
+
+// A drop lands at (x, y). size: how wide the dip it makes is, in screen heights; depth: how far down it
+// pushes the water; pitch: how many times a second the middle then bobs; ring: the seconds in which
+// the bobbing dies to a third. Returns the drop: whoever let it fall may add to its depth while the
+// hit that made it is still showing its size.
+function waterDrop (x, y, size, depth, pitch, ring) {
+    const W = pond(), v = stageView, x0 = x, y0 = y;         // (x0, y0): where it is for whoever let it fall
+    if (v) {
+        // in a part of the stage (see SURROUND): a small model of the drop, with the rings as much finer
+        x = v.x0 + v.w * (v.fx ? 1 - x : x); y = v.y0 + v.h * (v.fy ? 1 - y : y);
+        size *= v.s; depth *= v.s; pitch /= v.s; ring *= v.s;
+    }
+    const d = { x, y, x0, y0, k: 1 / (2 * size * size), depth, pitch, ring, age: 0, at: 0 };
+    W.drops.push(d);
+    return d;
+}
+
+function calmWater () {
+    if (!water) return;
+    water.drops.length = 0;
+    if (!water.field) return;
+    for (const f of [water.field.read, water.field.write]) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, f.fbo);
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+}
+
+// One frame of the pond: the drops push, the water moves.
+function stepWater (dt) {
+    const W = water;
+    if (!W || !W.field) return;
+    // the pond comes up in half a second, and is gone a second and a half after whoever kept it left
+    W.since += dt;
+    const on = W.since < WATER.LINGER;
+    W.amount = on ? Math.min(1, W.amount + dt / 0.5) : Math.max(0, W.amount - dt / 1.0);
+    if (W.amount === 0) {
+        if (W.wet) { W.wet = false; calmWater(); }
+        return;
+    }
+    W.wet = true;
+    gl.disable(gl.BLEND);
+    // What the drops do this frame: each holds the water where its middle now is — down at first, then
+    // up past level, and so on — and has let go of it when it has settled.
+    let n = 0;
+    const flush = () => {
+        if (!n) return;
+        const u = waterDropProgram.uniforms;
+        waterDropProgram.bind();
+        gl.uniform1i(u.uWater, W.field.read.attach(0));
+        gl.uniform1f(u.aspectRatio, canvas.width / canvas.height);
+        gl.uniform1i(u.count, n);
+        gl.uniform4fv(u['drops[0]'], waterBatch);
+        blit(W.field.write);
+        W.field.swap();
+        n = 0;
+    };
+    for (let i = W.drops.length - 1; i >= 0; i--) {
+        const d = W.drops[i], over = d.age > 5 * d.ring;
+        const to = over ? 0 : -d.depth * Math.cos(6.2832 * d.pitch * d.age) * Math.exp(-d.age / d.ring);
+        const push = to - d.at;
+        d.at = to; d.age += dt;
+        if (over) W.drops.splice(i, 1);
+        if (!(Math.abs(push) > 1e-5)) continue;
+        waterBatch[n * 4] = d.x; waterBatch[n * 4 + 1] = d.y; waterBatch[n * 4 + 2] = d.k; waterBatch[n * 4 + 3] = push;
+        if (++n === WATER_BATCH) flush();
+    }
+    flush();
+    // The water moves: in steps short enough for a ring to cross about half a cell in each.
+    const speed = WATER.SPEED * WATER.ROWS;         // cells a second
+    const steps = Math.max(1, Math.ceil(speed * dt / 0.6)), h = dt / steps, wide = canvas.width / canvas.height;
+    const u = waterStepProgram.uniforms;
+    waterStepProgram.bind();
+    gl.uniform2f(u.texelSize, W.field.texelSizeX, W.field.texelSizeY);
+    gl.uniform4f(u.move, speed * speed * h, 2.25 * h, Math.exp(-h * 2.2 / WATER.CALM), h);
+    gl.uniform2f(u.shore, Math.max(1, wide) / WATER.SHORE, Math.max(1, 1 / wide) / WATER.SHORE);
+    for (let i = 0; i < steps; i++) {
+        gl.uniform1i(u.uWater, W.field.read.attach(0));
+        blit(W.field.write);
+        W.field.swap();
+    }
+}
+
+// Whether the display has a surface to draw, and what it needs for it. unit: the texture unit to use.
+function waterShows () { return !!(water && water.field && water.amount > 0 && waterDisplay); }
+function waterUniforms (uniforms, unit) {
+    const f = water.field;
+    gl.uniform1i(uniforms.uWater, f.read.attach(unit));
+    gl.uniform2f(uniforms.waterTexel, f.texelSizeX, f.texelSizeY);
+    gl.uniform4f(uniforms.waterLook, water.amount, WATER.RELIEF * WATER.ROWS / 2, WATER.BEND * WATER.ROWS, 0);
+    if (uniforms.waterTint) {
+        // the light on the water takes the palette's colour: white for MONO, the chosen hue for SINGLE, a cool sky otherwise
+        const t = PALETTE.mode === 'MONO' ? { r: 1, g: 1, b: 1 } : PALETTE.mode === 'SINGLE' ? HSVtoRGB(((PALETTE.singleHue % 1) + 1) % 1, 0.62, 1) : { r: 0.72, g: 0.86, b: 1 };
+        gl.uniform3f(uniforms.waterTint, t.r, t.g, t.b);
     }
 }
 
@@ -3969,10 +4580,10 @@ function newLayer (name) {
 // Returns the curl it asked for.
 function playLayer (c, layer, onKick, gain = 1, follow = null) {
     if (AUDIO.SURROUND) {
-        // once on each side, each following its own channel's share (see SURROUND)
+        // as the three parts of the stage, each following its share (see SURROUND)
         const colours = { ...PALETTE };
         if (layer.palette) Object.assign(PALETTE, layer.palette);
-        rigCurl = playSides(c, layer, layer.name, follow || c.R, gain, onKick);
+        rigCurl = playParts(c, layer, layer.name, follow || c.R, gain, onKick, follow);
         Object.assign(PALETTE, colours);
         return rigCurl;
     }
@@ -4060,7 +4671,7 @@ function runRig (audio) {
     // dye for an energy x: soft-clipped like every other splat, `mult` times the panel's colour gain at most
     c.dye = (x, mult, h) => rigColor(softColor(x, c.gain * mult, AUDIO.COLOR_KNEE), h);
     rigCurl = 0;
-    if (AUDIO.SURROUND && !rig.plays) rigCurl = playSides(c, rigState, name, R);     // RANDOM and MIX: their layers do (see playLayer)
+    if (AUDIO.SURROUND && !rig.plays) rigCurl = playParts(c, rigState, name, R);     // RANDOM and MIX: their layers do (see playLayer)
     else {
         rig.frame(c);
         runJets(c);
@@ -4341,15 +4952,84 @@ const RIGS = {
     },
 
     // ---------------------------------------------------------------- BLINK
-    // Rain on still water at night. Every hit is a drop: a flash where it lands, and a ring
-    // that leaves at speed and slows as it spreads. Kicks and bass notes land at one spot,
-    // snares at its mirror image across the centre, so two trains of rings march outward in
-    // time and cross; the pair turns slowly. A note is a small drop somewhere else, a hat a
-    // droplet.
-    // (A ring really travels: see ripple().)
+    // Rain on still water. Every hit is a drop into a pond (see WATER): it pushes the water down
+    // where it lands, the dip springs back, and the rings it sends out spread at the pace of
+    // water, pass through the rings of the other drops and fade. A kick or a bass note is a heavy
+    // drop at one spot, a snare a lighter one at its mirror image across the centre, so two trains
+    // of rings march outward and through each other; the pair turns slowly. A note is a small
+    // drop somewhere else, a hat a droplet. Where a drop lands there is a spark of light: the
+    // splash, in the drop's colour.
+    // The heavier the drop, the wider its dip, the slower the middle bobs and the further apart its
+    // rings are — and the longer they last.
+    // (On a GPU without the pond's shaders: rings of dye that travel, as before — see `rings`.)
     BLINK: {
-        init: () => ({ ripples: [], k: 0, kick: [], shock: null, note: null, tick: null }),
+        init: () => ({ ripples: [], k: 0, kick: [], shock: null, note: null, tick: null, heavy: null }),
         frame (c) {
+            if (!waterReady()) { this.rings(c); return; }
+            const { R, S, r } = c;
+            // Sizes: the part of the screen this is drawn in is a model of the pond, as much smaller as its
+            // short side is (m); a drop, its rings and the time they take are scaled with it.
+            const k = Math.min(1, c.aspect), m = k / Math.min(1, canvas.width / canvas.height);
+            const fall = (x, y, wide, depth, pitch, ring) => {
+                const d = waterDrop(x, y, wide * k, depth * m, pitch / m, ring * m);
+                d.unit = m * (stageView ? stageView.s : 1);
+                return d;
+            };
+            const spark = (x, y, a, size, hue) => dotDye(x, y, c.dye(a, 2.2, hue), r * size);
+            pond();
+            const th = c.t * 0.21, fx = Math.cos(th) * 0.17 / c.aspect, fy = Math.sin(th) * 0.17;
+            const low = c.arrive(R.low), mid = c.arrive(R.mid), high = c.arrive(R.high);
+            if (R.low.struck) {
+                const s = Math.min(1.3, R.low.strength);
+                S.heavy = fall(0.5 + fx, 0.5 + fy, 0.019 + 0.004 * s, 0, 7.5 - 1.2 * s, 0.24 + 0.07 * s);
+                S.heavy.hue = Math.random();
+            }
+            if (low > 0 && S.heavy) {
+                // the hit shows its size over a frame or two, and the drop is as heavy
+                S.heavy.depth += low * 1.0 * S.heavy.unit;
+                spark(0.5 + fx, 0.5 + fy, low * 0.7, 0.22 + 0.25 * Math.min(1.3, R.low.strength), S.heavy.hue);
+            }
+            if (R.drop) {
+                // the drop: a stone into the pond — one swell across it — and a shower around
+                fall(0.5, 0.5, 0.05, 2.2 * c.punch, 3.2, 0.5);
+                spark(0.5, 0.5, 0.9 * c.punch, 0.9, 0.5);
+                for (let i = 0; i < 8; i++) {
+                    const x = Math.random(), y = Math.random();
+                    fall(x, y, 0.009, 0.45, 13, 0.14); spark(x, y, 0.5, 0.16);
+                }
+            }
+            if (R.snare > 0) {
+                const h = c.hit(R.snare), hue = Math.random();
+                fall(0.5 - fx, 0.5 - fy, 0.016, h * 0.85, 8.5, 0.22);
+                spark(0.5 - fx, 0.5 - fy, h * 0.7, 0.4, hue);
+            }
+            if (R.mid.struck) {
+                const [hx, hy] = halton(S.k++);
+                S.note = fall(0.1 + 0.8 * hx, 0.12 + 0.76 * hy, 0.012, 0, 11, 0.17);
+                S.note.hue = Math.random();
+            }
+            if (mid > 0 && S.note) {
+                S.note.depth += mid * 0.6 * S.note.unit;
+                spark(S.note.x0, S.note.y0, mid * 0.7, 0.3, S.note.hue);
+            }
+            if (R.high.struck) {
+                S.tick = fall(Math.random(), Math.random(), 0.0085, 0, 15, 0.12);
+                S.tick.hue = Math.random();
+            }
+            if (high > 0 && S.tick) {
+                S.tick.depth += high * 0.45 * S.tick.unit;
+                spark(S.tick.x0, S.tick.y0, high * 0.7, 0.16, S.tick.hue);
+            }
+            // a drizzle for music that sustains without striking
+            const calm = c.level(R.loudness) * Math.max(0, 1 - R.high.env - R.mid.env);
+            if (Math.random() < calm * 2.2 * c.dt) {
+                const x = Math.random(), y = Math.random();
+                fall(x, y, 0.009, 0.25 + 0.2 * calm, 13, 0.14); spark(x, y, 0.4, 0.16);
+            }
+        },
+        // Without a pond: every hit is a flash where it lands and a ring of dye that leaves at speed and
+        // slows as it spreads. (A ring really travels: see ripple().)
+        rings (c) {
             const { R, S, r } = c;
             const ring = (x, y, amp, reach, life, thick, glow, wake, hue, delay = 0) => ripple(S.ripples, x, y, amp, reach, life, thick, glow, wake, hue, delay);
             const flash = (x, y, a, size, hue) => dotDye(x, y, c.dye(a, 2.6, hue), r * size);
@@ -4827,10 +5507,10 @@ const PRESETS = {
         SHADING: true,
     },
     BLINK: {
-        _trajectory: 'BLINK',           // raindrops that land on the beat
-        _palette: { mode: 'MONO' },    // greyscale rings on dark surface (override per palette panel)
-        DENSITY_DISSIPATION: 3.5,
-        VELOCITY_DISSIPATION: 0.7,     // only matters to what a pointer stirs up: the ripples do not push
+        _trajectory: 'BLINK',           // drops falling into a pond on the beat
+        _palette: { mode: 'SINGLE', singleHue: 0.59, singleRange: 0.06 },     // the pond at dusk: deep blue, pale where it catches the light (MONO: silver on black)
+        DENSITY_DISSIPATION: 3.5,      // the spark where a drop lands is gone at once
+        VELOCITY_DISSIPATION: 0.7,     // the drops do not push the fluid: the pond has its own waves (see WATER)
         PRESSURE: 0.85,                // mid — incompressible water-surface feel
         CURL: 1,
         SPLAT_RADIUS: 0.3,
@@ -5038,11 +5718,14 @@ const STRINGS = {
         'L': '左',
         'R': '右',
         'C': '中',
-        'With Surround on, Pan puts a source on the left or the right of the screen.': '开着「环绕」时，「声像」决定这路音源画在屏幕的左边还是右边。',
+        'With Surround on, Pan puts a source on the left or the right of the screen.': '开着「环绕」时，「声像」把这路音源的画面移到屏幕的左边或右边。',
         'Surround': '环绕',
         'Surround contrast': '环绕对比度',
-        'Shows the stereo image. The left channel draws the left half of the screen and the right channel the right half, as mirror images (on an upright screen: the top half and its reflection below). A sound in the middle of the mix looks the same on both sides; one mixed to one side lights that side only. Needs a stereo source (a file, a tab, a stereo input) — or place each source by hand with its Pan, in Sources.':
-            '把立体声画出来：左声道画屏幕左半边，右声道画右半边，互为镜像（竖屏时是上半边和它在下方的倒影）。混音里居中的声音两边一样；偏向一边的只亮那一边。需要立体声音源（文件、标签页、立体声输入）——也可以在「音源」里用每路的「声像」手动摆位置。',
+        'Surround spread': '环绕铺开',
+        'How much of what sits in the middle is played at the sides too: the kick and sustained sound at both sides, quieter; hats, notes and snares at one side and then the other. The main picture stays as it is. 0 = the sides show only what the recording itself puts left or right. Only matters with Surround on.':
+            '居中的声音有多少也分给两侧：底鼓和持续的声音两侧同时有，比中间弱；镲、音符、军鼓一下在左、一下在右。主画面不受影响。0 = 两侧只画录音本身放在左右的声音。只在开着「环绕」时有用。',
+        'Lays the picture out the way the sound is: the main picture in the middle, full size, and a smaller one at each side of it, mirror images of each other (on an upright screen: at the top and the bottom). The middle of the mix stays in the middle; what is more on the left or the right is drawn at that side; what is wide is drawn at both. When the whole sound moves to one side the main picture moves with it, and with nothing in the middle (a player on each side) the two sides share the screen. Surround spread plays the middle on the sides too, so a mono source fills the stage. Each source can be placed by hand with its Pan, in Sources.':
+            '让画面按声音的位置排开：中间是主画面，全屏大小；两侧各有一个小一号的画面，互为镜像（竖屏时在上方和下方）。混音里居中的声音留在中间；偏左或偏右的画在那一侧；很宽的声音两侧都画。整体声音移到一边时，主画面跟着移过去；中间没有声音、左右各有一件乐器时，两侧各占半屏。「环绕铺开」会把居中的声音也分给两侧，所以单声道音源也能铺满舞台。每路音源可以在「音源」里用「声像」手动摆位置。',
         'How small a level difference between left and right already puts a sound on one side. LOW = only what is mixed hard left or right leaves the middle. HIGH = a slight lean is enough. Only matters with Surround on.':
             '左右声道相差多少，就算声音在一边。低 = 只有混到最左或最右的声音才离开中间。高 = 稍微偏一点就够。只在开着「环绕」时有用。',
         'Auto': '自动',
@@ -5270,8 +5953,8 @@ const STRINGS = {
         'Extra Gaussian blur layered on top of the displaced canvas. 0 = sharp glass, 2+ = thick frosted look. Mostly used by MOLTEN; great companion to all glass modes.':
             '叠加在位移后画面之上的额外高斯模糊。0 = 锐利玻璃,2+ = 厚磨砂感。主要用于熔融效果,也适合所有玻璃模式。',
 
-        'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = raindrops that land on the beat. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare.':
-            '喷溅遵循的路径。随机 = 每两小节在节拍上换一种效果。混合 = 两三种效果同时出现,每四小节换掉其中一种；有多路音源时，可在「音源」里给每一路指定自己的效果。锚点 = 固定锚点。利萨如 = 编织闭合曲线。轨道 = 同心环。正弦波 = 水平轨道。烟雾 = 鼓点点燃的烟柱。墨色 = 踩着节拍写下的笔触。彩虹 = 每个底鼓升起一道彩虹,军鼓点亮一束棱镜光。水母 = 随底鼓游动的水母。涟漪 = 落在节拍上的雨滴。漩涡 = 每个底鼓卷入一条新旋臂的星系。万花筒 = 随节拍一圈圈画出的曼陀罗。流星 = 流星雨,每个底鼓一颗流星。脉冲 = 底鼓向外推出圆环,军鼓向内收拢。',
+        'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = drops falling into a pond on the beat, their rings spreading and crossing. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare.':
+            '喷溅遵循的路径。随机 = 每两小节在节拍上换一种效果。混合 = 两三种效果同时出现,每四小节换掉其中一种；有多路音源时，可在「音源」里给每一路指定自己的效果。锚点 = 固定锚点。利萨如 = 编织闭合曲线。轨道 = 同心环。正弦波 = 水平轨道。烟雾 = 鼓点点燃的烟柱。墨色 = 踩着节拍写下的笔触。彩虹 = 每个底鼓升起一道彩虹,军鼓点亮一束棱镜光。水母 = 随底鼓游动的水母。涟漪 = 随节拍落进池塘的水滴，一圈圈涟漪扩散、交错。漩涡 = 每个底鼓卷入一条新旋臂的星系。万花筒 = 随节拍一圈圈画出的曼陀罗。流星 = 流星雨,每个底鼓一颗流星。脉冲 = 底鼓向外推出圆环,军鼓向内收拢。',
         'Frequency bands quieter than this are ignored. Raise to filter background noise (room hum, faint mic pickup).':
             '低于此阈值的频段会被忽略。调高以过滤背景噪声(房间嗡嗡声、微弱的麦克风拾音)。',
         'How hard each frame pushes the fluid. Higher = more violent motion. The main "intensity" knob.':
@@ -5486,14 +6169,17 @@ const PANEL_SCHEMA = [
         items: [
             { type: 'select', label: 'Trajectory',
               options: ['RANDOM', 'MIX', 'ANCHORS', 'LISSAJOUS', 'ORBIT', 'SINE_WAVE', 'SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE'],
-              tip: 'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = raindrops that land on the beat. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare.',
+              tip: 'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = drops falling into a pond on the beat, their rings spreading and crossing. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare.',
               get: () => currentTrajectory, set: v => currentTrajectory = v },
             { type: 'toggle', label: 'Surround',
-              tip: 'Shows the stereo image. The left channel draws the left half of the screen and the right channel the right half, as mirror images (on an upright screen: the top half and its reflection below). A sound in the middle of the mix looks the same on both sides; one mixed to one side lights that side only. Needs a stereo source (a file, a tab, a stereo input) — or place each source by hand with its Pan, in Sources.',
+              tip: 'Lays the picture out the way the sound is: the main picture in the middle, full size, and a smaller one at each side of it, mirror images of each other (on an upright screen: at the top and the bottom). The middle of the mix stays in the middle; what is more on the left or the right is drawn at that side; what is wide is drawn at both. When the whole sound moves to one side the main picture moves with it, and with nothing in the middle (a player on each side) the two sides share the screen. Surround spread plays the middle on the sides too, so a mono source fills the stage. Each source can be placed by hand with its Pan, in Sources.',
               get: () => AUDIO.SURROUND, set: v => setSurround(v) },
             { type: 'range', label: 'Surround contrast', min: 0, max: 1, step: 0.01,
               tip: 'How small a level difference between left and right already puts a sound on one side. LOW = only what is mixed hard left or right leaves the middle. HIGH = a slight lean is enough. Only matters with Surround on.',
               get: () => AUDIO.SURROUND_CONTRAST, set: v => { AUDIO.SURROUND_CONTRAST = +v; if (window.__audio) window.__audio.refreshPans(); } },
+            { type: 'range', label: 'Surround spread', min: 0, max: 1, step: 0.01,
+              tip: 'How much of what sits in the middle is played at the sides too: the kick and sustained sound at both sides, quieter; hats, notes and snares at one side and then the other. The main picture stays as it is. 0 = the sides show only what the recording itself puts left or right. Only matters with Surround on.',
+              get: () => AUDIO.SURROUND_SPREAD, set: v => AUDIO.SURROUND_SPREAD = +v },
             { type: 'range', label: 'Band threshold', min: 0,    max: 0.3,  step: 0.005,
               tip: 'Frequency bands quieter than this are ignored. Raise to filter background noise (room hum, faint mic pickup).',
               get: () => AUDIO.BAND_THRESHOLD, set: v => AUDIO.BAND_THRESHOLD = +v },

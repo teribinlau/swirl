@@ -1,7 +1,7 @@
 // How much does a mode draw? Runs one mode over a stretch of the soundtrack and counts, per frame,
 // the draw calls the app makes and the pixels they cover (each call is a full-buffer blit, so this is
 // what the GPU has to fill and copy). For catching a mode that got expensive.
-//   node tools/drawcost.js <MODE> [--start 1440] [--frames 240] [--app <dir>]
+//   node tools/drawcost.js <MODE> [--start 1440] [--frames 240] [--app <dir>] [--audio audio/features2] [--set '{"AUDIO.SURROUND":true}']
 const path = require('path');
 const FILM = path.resolve(__dirname, '..');
 const args = process.argv.slice(2), mode = args[0];
@@ -17,7 +17,10 @@ const { chromium } = require('playwright');
     await context.route(/fonts\.(googleapis|gstatic)\.com/, r => r.abort());
     const page = await context.newPage();
     await page.goto(srv.url + '/stage/index.html', { waitUntil: 'load' });
-    await page.evaluate(c => { window.SHOTCFG = c; }, { mode, raw: true, start: first, frames, preroll: 120 });
+    const cfg = { mode, raw: true, start: first, frames, preroll: 120 };
+    if (opt('audio', null)) cfg.audio = opt('audio');
+    if (opt('set', null)) cfg.set = JSON.parse(opt('set'));
+    await page.evaluate(c => { window.SHOTCFG = c; }, cfg);
     await page.evaluate(() => FILM.init('look', 0));
     await page.evaluate(() => {
         const gl = FILM.w.eval('gl'), draw = gl.drawElements.bind(gl);
@@ -30,5 +33,5 @@ const { chromium } = require('playwright');
         calls += c.calls; pixels += c.pixels; worst = Math.max(worst, c.pixels);
     }
     await browser.close(); srv.close();
-    console.log(JSON.stringify({ mode, app: process.env.SWIRL_APP || 'public', frames, drawsPerFrame: +(calls / frames).toFixed(1), megapixelsPerFrame: +(pixels / frames / 1e6).toFixed(1), worstFrameMegapixels: +(worst / 1e6).toFixed(1) }));
+    console.log(JSON.stringify({ mode, app: process.env.SWIRL_APP || 'public', set: cfg.set, frames, drawsPerFrame: +(calls / frames).toFixed(1), megapixelsPerFrame: +(pixels / frames / 1e6).toFixed(1), worstFrameMegapixels: +(worst / 1e6).toFixed(1) }));
 })().catch(e => { console.error(e); process.exit(1); });

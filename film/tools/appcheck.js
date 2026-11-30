@@ -2,9 +2,9 @@
 // a phone in portrait, clicks through every mode with the browser's fake microphone playing, then
 // runs the Random trajectory and autoplay for a few seconds each, then instruments: a fake MIDI drum
 // kit played into Mix with an effect of its own, and the second input of the fake (stereo) microphone
-// as a source; then Surround, with the microphone panned hard to one side and to the other, which
-// must be heard there and handed to that side of the screen only; and reports page errors, shaders
-// that failed to compile or link, and modes that draw nothing.
+// as a source; then Surround, with the microphone panned hard to one side and to the other: it must
+// be heard there and the main picture must move into that half of the screen; and reports page
+// errors, shaders that failed to compile or link, and modes that draw nothing.
 //   node tools/appcheck.js [--shots]      --shots keeps a screenshot per mode in out/stills/check_*.png
 const { chromium, devices } = require('playwright');
 const { PNG } = require('pngjs');
@@ -59,6 +59,16 @@ const CONFIGS = [
             const rig = await page.evaluate(() => typeof RIGS !== 'undefined' && !!eval('RIGS')[eval('currentTrajectory')]);
             row.push(`${mode}${rig ? '*' : ''} ${light.toFixed(3)}`);
             if (light < 0.004) { failed = true; row[row.length - 1] += ' (DARK)'; }
+            // Blink drips into a pond (see WATER in the app): the pond is there, shows, and has waves in it.
+            // (A GPU without its shaders gets rings of dye instead: reported, not a failure.)
+            if (mode === 'BLINK' && rig) {
+                const pond = await page.evaluate(() => typeof waterReady !== 'function' ? null
+                    : { ready: waterReady(), shows: !!(water && water.field && water.amount > 0), drops: water ? water.drops.length : 0, cells: water && water.field ? [water.field.width, water.field.height] : null });
+                if (pond) {
+                    row[row.length - 1] += pond.ready ? ` (pond ${pond.cells ? pond.cells.join('x') : '-'}${pond.shows ? '' : ', NOT SHOWN'})` : ' (no pond on this GPU: rings)';
+                    if (pond.ready && !pond.shows) failed = true;
+                }
+            }
         }
         // the Random trajectory, then autoplay, a few seconds each
         await page.evaluate(() => { applyPreset('SMOKE'); currentTrajectory = 'RANDOM'; });
@@ -101,31 +111,42 @@ const CONFIGS = [
             return out;
         });
         row.push(`MIDI kit: ${inst.kicks} kicks, ${inst.snares} snares heard, Mix plays ${inst.plan}, mic input ${inst.input}`);
-        // Surround: the microphone panned all the way to one side is heard there, and drawn there only.
-        // (Read from what the app measures and hands to each side, not from the pixels: without a GPU
-        // the picture here runs at a few frames a second and old dye would still be on screen.)
+        // Surround: the microphone panned all the way to one side is heard there, and the main picture
+        // moves there; in the middle, the main picture has the whole screen and spread gives both wings
+        // a share. (Read from what the app measures and hands to each part of the stage, not from the
+        // pixels: without a GPU the picture here runs at a few frames a second and old dye would still
+        // be on screen.)
         const heard = pan => page.evaluate(async p => {
             const A = window.__audio;
             A.setSourcePan(A.sources.find(s => s.kind === 'mic').id, p, false);
-            await new Promise(r => setTimeout(r, 400));
-            // the fake microphone beeps about once a second, and at a few frames a second most frames fall
-            // between two beeps: wait for four frames with sound in them
-            let n = 0, where = 0, left = 0, right = 0;
+            // The main picture takes a moment to get where the sound has gone, and the fake microphone beeps
+            // only about once a second: wait until the picture has arrived, then for up to six frames with
+            // sound in them (on a slow machine a frame may fall between two beeps: three will do), and read
+            // what the three parts are given then.
+            let n = 0, where = 0, parts = [0, 0, 0];
             const t0 = performance.now();
             await new Promise(res => (function watch () {
-                const R = A.mainRhythm;
-                if (R.loudness > 0.3) { n++; where += R.pan; left += sideRhythm(R, 0).loudness; right += sideRhythm(R, 1).loudness; }
-                if (n < 4 && performance.now() - t0 < 12000) requestAnimationFrame(watch); else res();
+                const R = A.mainRhythm, stage = mainStage;
+                if (stage && Math.abs(stage.q - p) < 0.03 && R.loudness > 0.3) { n++; where = R.pan; parts = stage.rhythm.map(r => r ? r.loudness : 0); }
+                if (n < 6 && performance.now() - t0 < 30000) requestAnimationFrame(watch); else res();
             })());
-            return { n, where: n ? where / n : 0, left: n ? left / n : 0, right: n ? right / n : 0, sides: rigState && rigState.sides ? rigState.sides.length : 0, view: stageView };
+            const stage = mainStage, view = stage ? surroundViews(stage.q, stage.open)[0] : null;
+            return { n, where, parts, q: stage ? stage.q : null, main: view && [view.x0, view.y0, view.w, view.h].map(v => +v.toFixed(2)), count: rigState && rigState.parts ? rigState.parts.length : 0, view: stageView };
         }, pan);
         await page.evaluate(() => { setSurround(true); applyPreset('PULSE'); });
         const toLeft = await heard(-1), toRight = await heard(1), middle = await heard(0);
         await page.evaluate(() => setSurround(false));
-        const f2 = v => (v >= 0 ? '+' : '') + v.toFixed(2);
-        row.push(`Surround: source panned left is heard at ${f2(toLeft.where)} (sides get ${toLeft.left.toFixed(2)} / ${toLeft.right.toFixed(2)}), right ${f2(toRight.where)} (${toRight.left.toFixed(2)} / ${toRight.right.toFixed(2)}), middle ${f2(middle.where)} (${middle.left.toFixed(2)} / ${middle.right.toFixed(2)})`);
-        if (!(toLeft.n && toLeft.where < -0.8 && toLeft.right < 0.2 * toLeft.left) || !(toRight.n && toRight.where > 0.8 && toRight.left < 0.2 * toRight.right) || !middle.n
-            || !(Math.abs(middle.where) < 0.2 && Math.abs(middle.left - middle.right) < 0.1 * middle.left) || toLeft.sides !== 2 || middle.view !== null) failed = true;
+        const f2 = v => (v >= 0 ? '+' : '') + v.toFixed(2), three = v => v.parts.map(x => x.toFixed(2)).join(' / ') + ` (${v.n} frames)`;
+        row.push(`Surround: source panned left is heard at ${f2(toLeft.where)}, main picture at [${toLeft.main}], main / left / right get ${three(toLeft)}; right ${f2(toRight.where)}, [${toRight.main}], ${three(toRight)}; middle ${f2(middle.where)}, [${middle.main}], ${three(middle)}`);
+        const upright = info.canvas[1] > info.canvas[0];
+        // the main picture's rectangle (x, y, width, height in screen fractions): the left half (upright: the top half), the right half (the bottom), all of it
+        const rect = (v, want) => v.main && v.main.every((x, i) => Math.abs(x - want[i]) < 0.08);
+        // to one side: the main picture is there and has all of it, the wings nothing; in the middle: the main
+        // picture has all of it and spread gives each wing a share (the one whose turn it is a little more)
+        if (!(toLeft.n >= 3 && toLeft.where < -0.8 && rect(toLeft, upright ? [0, 0.5, 1, 0.5] : [0, 0, 0.5, 1]) && toLeft.parts[0] > 0.3 && toLeft.parts[1] < 0.1 && toLeft.parts[2] < 0.1)
+            || !(toRight.n >= 3 && toRight.where > 0.8 && rect(toRight, upright ? [0, 0, 1, 0.5] : [0.5, 0, 0.5, 1]) && toRight.parts[0] > 0.3 && toRight.parts[1] < 0.1 && toRight.parts[2] < 0.1)
+            || !(middle.n >= 3 && Math.abs(middle.where) < 0.2 && rect(middle, [0, 0, 1, 1]) && middle.parts[0] > 0.3 && middle.parts[1] > 0.1 && middle.parts[2] > 0.1 && Math.abs(middle.parts[1] - middle.parts[2]) < 0.3)
+            || toLeft.count !== 3 || middle.view !== null) failed = true;
         if (logs.length) failed = true;
         console.log(`${cfg.name}: ${JSON.stringify(info)}`);
         console.log('   brightness per mode (* = choreographed): ' + row.join('  '));

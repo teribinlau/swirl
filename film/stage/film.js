@@ -97,7 +97,8 @@
             if (!FILM.beat) throw new Error('audio/features_beat.bin is missing: run `npm run audio`');
             w.__audio.beatAnalyser.getByteFrequencyData = arr => arr.set(FILM.beatAt(FILM.musicFrame));
         }
-        if (w.__audio.stereo) w.__audio.stereo.analysers.forEach((a, ch) => { a.getByteFrequencyData = arr => arr.set(FILM.sideAt(ch, FILM.musicFrame)); });
+        // the stereo image's analysers: left, right, and the two as one (which is what the rhythm analyser hears)
+        if (w.__audio.stereo) w.__audio.stereo.analysers.forEach((a, ch) => { a.getByteFrequencyData = arr => arr.set(ch < 2 ? FILM.sideAt(ch, FILM.musicFrame) : FILM.beatAt(FILM.musicFrame)); });
         FILM.resetFluid();
         // every glyph the UI can show, so no text pops in mid-shot
         const zh = w.eval('STRINGS').zh;
@@ -125,6 +126,7 @@
         for (const f of w.eval('[dye.read, dye.write, velocity.read, velocity.write, pressure.read, pressure.write]')) {
             gl.bindFramebuffer(gl.FRAMEBUFFER, f.fbo); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
         }
+        if (w.eval('typeof calmWater') === 'function') w.calmWater();       // the pond of the Blink mode (absent in older builds of the app)
         w.__seed(seed);
         const a = w.__audio;
         a.smoothedBands.fill(0); a.bands.fill(0); a.smoothedVolume = 0; a.volume = 0; a.onset = false;
