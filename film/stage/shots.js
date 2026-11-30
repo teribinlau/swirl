@@ -14,7 +14,7 @@ FILM.define('selftest', {
 // Look development: one mode / material / filter with arbitrary panel settings at a chosen spot
 // of the soundtrack. Configured through window.SHOTCFG (see tools/looks.py).
 FILM.define('look', {
-    get start () { return (window.SHOTCFG && window.SHOTCFG.start) || FILM.bar(14); },
+    get start () { const c = window.SHOTCFG; return c && c.start != null ? c.start : FILM.bar(14); },
     get frames () { return (window.SHOTCFG && window.SHOTCFG.frames) || 1; },
     get preroll () { return (window.SHOTCFG && window.SHOTCFG.preroll) != null ? window.SHOTCFG.preroll : 150; },
     setup () {

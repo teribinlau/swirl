@@ -2,8 +2,9 @@
 // a phone in portrait, clicks through every mode with the browser's fake microphone playing, then
 // runs the Random trajectory and autoplay for a few seconds each, then instruments: a fake MIDI drum
 // kit played into Mix with an effect of its own, and the second input of the fake (stereo) microphone
-// as a source; and reports page errors, shaders that failed to compile or link, and modes that draw
-// nothing.
+// as a source; then Surround, with the microphone panned hard to one side and to the other, which
+// must be heard there and handed to that side of the screen only; and reports page errors, shaders
+// that failed to compile or link, and modes that draw nothing.
 //   node tools/appcheck.js [--shots]      --shots keeps a screenshot per mode in out/stills/check_*.png
 const { chromium, devices } = require('playwright');
 const { PNG } = require('pngjs');
@@ -100,7 +101,31 @@ const CONFIGS = [
             return out;
         });
         row.push(`MIDI kit: ${inst.kicks} kicks, ${inst.snares} snares heard, Mix plays ${inst.plan}, mic input ${inst.input}`);
-        if (!inst.kicks || !inst.snares || !inst.plan.split('+').includes('PULSE')) failed = true;
+        // Surround: the microphone panned all the way to one side is heard there, and drawn there only.
+        // (Read from what the app measures and hands to each side, not from the pixels: without a GPU
+        // the picture here runs at a few frames a second and old dye would still be on screen.)
+        const heard = pan => page.evaluate(async p => {
+            const A = window.__audio;
+            A.setSourcePan(A.sources.find(s => s.kind === 'mic').id, p, false);
+            await new Promise(r => setTimeout(r, 400));
+            // the fake microphone beeps about once a second, and at a few frames a second most frames fall
+            // between two beeps: wait for four frames with sound in them
+            let n = 0, where = 0, left = 0, right = 0;
+            const t0 = performance.now();
+            await new Promise(res => (function watch () {
+                const R = A.mainRhythm;
+                if (R.loudness > 0.3) { n++; where += R.pan; left += sideRhythm(R, 0).loudness; right += sideRhythm(R, 1).loudness; }
+                if (n < 4 && performance.now() - t0 < 12000) requestAnimationFrame(watch); else res();
+            })());
+            return { n, where: n ? where / n : 0, left: n ? left / n : 0, right: n ? right / n : 0, sides: rigState && rigState.sides ? rigState.sides.length : 0, view: stageView };
+        }, pan);
+        await page.evaluate(() => { setSurround(true); applyPreset('PULSE'); });
+        const toLeft = await heard(-1), toRight = await heard(1), middle = await heard(0);
+        await page.evaluate(() => setSurround(false));
+        const f2 = v => (v >= 0 ? '+' : '') + v.toFixed(2);
+        row.push(`Surround: source panned left is heard at ${f2(toLeft.where)} (sides get ${toLeft.left.toFixed(2)} / ${toLeft.right.toFixed(2)}), right ${f2(toRight.where)} (${toRight.left.toFixed(2)} / ${toRight.right.toFixed(2)}), middle ${f2(middle.where)} (${middle.left.toFixed(2)} / ${middle.right.toFixed(2)})`);
+        if (!(toLeft.n && toLeft.where < -0.8 && toLeft.right < 0.2 * toLeft.left) || !(toRight.n && toRight.where > 0.8 && toRight.left < 0.2 * toRight.right) || !middle.n
+            || !(Math.abs(middle.where) < 0.2 && Math.abs(middle.left - middle.right) < 0.1 * middle.left) || toLeft.sides !== 2 || middle.view !== null) failed = true;
         if (logs.length) failed = true;
         console.log(`${cfg.name}: ${JSON.stringify(info)}`);
         console.log('   brightness per mode (* = choreographed): ' + row.join('  '));

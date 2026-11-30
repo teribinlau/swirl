@@ -446,6 +446,28 @@
         .autoplay-toggle.active::before { content: '[-] '; }
         body.presenting .autoplay-toggle { display: none !important; }
 
+        /* SURROUND TOGGLE — the left channel on one side of the screen, the right on the other */
+        .surround-toggle {
+            position: absolute;
+            bottom: 144px;
+            right: 28px;
+            background: none;
+            border: none;
+            color: var(--on-dark-mute);
+            font: 500 12px/1 var(--font-mono);
+            text-transform: none;
+            letter-spacing: 0;
+            cursor: pointer;
+            padding: 0;
+            z-index: 6;
+            transition: color 0.15s ease;
+        }
+        .surround-toggle:hover,
+        .surround-toggle.active { color: var(--on-dark); }
+        .surround-toggle::before { content: '[+] '; }
+        .surround-toggle.active::before { content: '[-] '; }
+        body.presenting .surround-toggle { display: none !important; }
+
         /* ============================================================
            LANGUAGE TOGGLE — EN / 中 segmented switch
            ============================================================ */
@@ -841,6 +863,19 @@
         }
         .mixer-opt select:focus { background: var(--canvas); border-color: var(--ink); }
         .mixer-opt select option { background: var(--canvas); color: var(--ink); }
+        /* Surround: a source's place between left and right */
+        .mixer-pan {
+            display: flex;
+            align-items: center;
+            gap: var(--sm);
+            margin-top: var(--sm);
+        }
+        .mixer-pan > span:first-child {
+            color: var(--mute);
+            font: 400 11px var(--font-mono);
+            flex-shrink: 0;
+        }
+        .mixer-pan .mixer-pct { width: 40px; text-align: right; }
         .mixer-note {
             margin-top: var(--md);
             color: var(--mute);
@@ -1113,6 +1148,7 @@
             .present-toggle { right: max(28px, env(safe-area-inset-right)); bottom: max(60px, calc(36px + env(safe-area-inset-bottom))); }
             .lang-toggle    { right: max(28px, env(safe-area-inset-right)); bottom: max(88px, calc(64px + env(safe-area-inset-bottom))); }
             .autoplay-toggle { right: max(28px, env(safe-area-inset-right)); bottom: max(116px, calc(92px + env(safe-area-inset-bottom))); }
+            .surround-toggle { right: max(28px, env(safe-area-inset-right)); bottom: max(144px, calc(120px + env(safe-area-inset-bottom))); }
             .panel          { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
         }
 
@@ -1178,6 +1214,7 @@
             .lang-toggle    { bottom: 14px; right: 14px; }
             .present-toggle { bottom: 14px; left: 14px; right: auto; }
             .autoplay-toggle { bottom: 40px; left: 14px; right: auto; }
+            .surround-toggle { bottom: 66px; left: 14px; right: auto; }
             body.presenting .lang-toggle    { bottom: 14px; }
             body.presenting .present-toggle { bottom: 14px; left: 14px; }
 
@@ -1307,6 +1344,7 @@
             <button class="lang-opt" data-lang="zh" type="button">中</button>
         </div>
         <button class="present-toggle" id="present-toggle" type="button" data-i18n="present">present</button>
+        <button class="surround-toggle" id="surround-toggle" type="button" data-i18n="surround">surround</button>
         <button class="autoplay-toggle" id="autoplay-toggle" type="button" data-i18n="autoplay">autoplay</button>
 
         <pre class="debug" id="debug"></pre>
@@ -1365,6 +1403,6 @@
     <input type="file" id="settings-import-input" accept="application/json,.json" hidden>
 
     <!-- ?v= busts stale caches (iOS Safari + CDN edge) — bump on script changes -->
-    <script src="./script.js?v=12"></script>
+    <script src="./script.js?v=13"></script>
 </body>
 </html>

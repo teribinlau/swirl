@@ -48,6 +48,9 @@
         FILM.kicks = FILM.meta.kicks;                                                   // kick drum times, seconds
         const beat = await fetch(prefix + '_beat.bin');                                 // the app's unsmoothed rhythm analyser
         FILM.beat = beat.ok ? new Uint8Array(await beat.arrayBuffer()) : null;
+        // each channel on its own, for Surround (absent: both hear the mix, so everything sits in the middle)
+        const sides = await Promise.all(['L', 'R'].map(ch => fetch(prefix + '_beat' + ch + '.bin')));
+        FILM.beatSides = sides.every(r => r.ok) ? await Promise.all(sides.map(async r => new Uint8Array(await r.arrayBuffer()))) : null;
         // what the app's rhythm analyser hears in this soundtrack, frame by frame (tools/rhythm_eval.js --hits)
         const hits = await fetch(prefix + '_hits.json');
         FILM.hits = hits.ok ? await hits.json() : null;
@@ -57,6 +60,7 @@
     FILM.freqAt = i => valid(i) ? FILM.feat.subarray(i * PER, i * PER + 1024) : SILENT_F;
     FILM.timeAt = i => valid(i) ? FILM.feat.subarray(i * PER + 1024, i * PER + PER) : SILENT_T;
     FILM.beatAt = i => valid(i) ? FILM.beat.subarray(i * 1024, i * 1024 + 1024) : SILENT_F;
+    FILM.sideAt = (ch, i) => valid(i) ? (FILM.beatSides ? FILM.beatSides[ch] : FILM.beat).subarray(i * 1024, i * 1024 + 1024) : SILENT_F;
 
     // ---------------------------------------------------------------- app boot
     const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -93,6 +97,7 @@
             if (!FILM.beat) throw new Error('audio/features_beat.bin is missing: run `npm run audio`');
             w.__audio.beatAnalyser.getByteFrequencyData = arr => arr.set(FILM.beatAt(FILM.musicFrame));
         }
+        if (w.__audio.stereo) w.__audio.stereo.analysers.forEach((a, ch) => { a.getByteFrequencyData = arr => arr.set(FILM.sideAt(ch, FILM.musicFrame)); });
         FILM.resetFluid();
         // every glyph the UI can show, so no text pops in mid-shot
         const zh = w.eval('STRINGS').zh;
@@ -125,6 +130,7 @@
         a.smoothedBands.fill(0); a.bands.fill(0); a.smoothedVolume = 0; a.volume = 0; a.onset = false;
         a.fluxHistory.length = 0; a.prevSpectrum.fill(0); a.lastOnsetTime = 0;
         if (a.rhythm) a.rhythm.reset();
+        if (a.stereo) a.stereo.reset();
     };
 
     // one simulation + render step of the app, driven by soundtrack frame `musicFrame`

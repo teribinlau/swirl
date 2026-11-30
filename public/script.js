@@ -923,6 +923,7 @@ const stampSource = `
     uniform vec4 shape[${STAMP_BATCH}];
     uniform vec4 tint[${STAMP_BATCH}];
     uniform vec4 extra[${STAMP_BATCH}];
+    uniform vec4 clip;          // x0, y0, x1, y1: the part of the screen these shapes may colour (see stampClip)
 
     void main () {
         vec3 sum = vec3(0.0);
@@ -959,7 +960,8 @@ const stampSource = `
         #endif
         #endif
         }
-        gl_FragColor = vec4(texture2D(uTarget, vUv).rgb + sum, 1.0);
+        vec2 inside = step(clip.xy, vUv) * step(vUv, clip.zw);
+        gl_FragColor = vec4(texture2D(uTarget, vUv).rgb + sum * (inside.x * inside.y), 1.0);
     }
 `;
 const STAMP_DOT = 0, STAMP_RING = 1, STAMP_BELL = 2;
@@ -1400,6 +1402,14 @@ function updateKeywords () {
     displayMaterial.setKeywords(displayKeywords);
 }
 
+// The part of the screen the music draws into. Null: all of it. Surround (see SURROUND) draws every
+// effect twice, once for each channel, each in its own half of the screen: { x0, y0, w, h } is that
+// part in screen fractions, fx / fy mirror it, and s scales sizes and pushes with it (a part half as
+// high holds everything at half size). Everything the music draws goes through splat(), splatPush(),
+// splatRing() and the stamps, which place it in the view; a layout asks viewAspect() for the shape
+// it has to fill. (Declared here because the first splats are drawn right below.)
+let stageView = null;
+
 updateKeywords();
 initFramebuffers();
 multipleSplats(parseInt(Math.random() * 20) + 5);
@@ -1810,13 +1820,25 @@ function multipleSplats (amount) {
     }
 }
 
+// The shape the music has to fill: the screen's, or that of the part of it it draws into (see stageView).
+function viewAspect () {
+    const a = canvas.width / canvas.height;
+    return stageView ? a * stageView.w / stageView.h : a;
+}
+
 function splat (x, y, dx, dy, color) {
+    let radius = correctRadius(config.SPLAT_RADIUS / 100.0);
+    const v = stageView;
+    if (v) {
+        x = v.x0 + v.w * (v.fx ? 1 - x : x); y = v.y0 + v.h * (v.fy ? 1 - y : y);
+        dx *= v.fx ? -v.s : v.s; dy *= v.fy ? -v.s : v.s; radius *= v.s * v.s;
+    }
     splatProgram.bind();
     gl.uniform1i(splatProgram.uniforms.uTarget, velocity.read.attach(0));
     gl.uniform1f(splatProgram.uniforms.aspectRatio, canvas.width / canvas.height);
     gl.uniform2f(splatProgram.uniforms.point, x, y);
     gl.uniform3f(splatProgram.uniforms.color, dx, dy, 0.0);
-    gl.uniform1f(splatProgram.uniforms.radius, correctRadius(config.SPLAT_RADIUS / 100.0));
+    gl.uniform1f(splatProgram.uniforms.radius, radius);
     blit(velocity.write);
     velocity.swap();
 
@@ -1827,7 +1849,7 @@ function splat (x, y, dx, dy, color) {
 }
 
 function correctRadius (radius) {
-    let aspectRatio = canvas.width / canvas.height;
+    let aspectRatio = viewAspect();
     if (aspectRatio > 1)
         radius *= aspectRatio;
     return radius;
@@ -1836,12 +1858,18 @@ function correctRadius (radius) {
 // The choreographed modes (see RIGS) are built from two things: pushes that move the fluid
 // without colouring it, and stamps of dye that colour it without moving it.
 function splatPush (x, y, dx, dy, radius) {
+    radius = correctRadius(radius / 100.0);
+    const v = stageView;
+    if (v) {
+        x = v.x0 + v.w * (v.fx ? 1 - x : x); y = v.y0 + v.h * (v.fy ? 1 - y : y);
+        dx *= v.fx ? -v.s : v.s; dy *= v.fy ? -v.s : v.s; radius *= v.s * v.s;
+    }
     splatProgram.bind();
     gl.uniform1i(splatProgram.uniforms.uTarget, velocity.read.attach(0));
     gl.uniform1f(splatProgram.uniforms.aspectRatio, canvas.width / canvas.height);
     gl.uniform2f(splatProgram.uniforms.point, x, y);
     gl.uniform3f(splatProgram.uniforms.color, dx, dy, 0.0);
-    gl.uniform1f(splatProgram.uniforms.radius, correctRadius(radius / 100.0));
+    gl.uniform1f(splatProgram.uniforms.radius, radius);
     blit(velocity.write);
     velocity.swap();
 }
@@ -1849,6 +1877,10 @@ function splatPush (x, y, dx, dy, radius) {
 // Stamps wait in a queue per kind and are drawn STAMP_BATCH to a blit (see stampSource); they
 // only add, so the order they are drawn in does not matter. flushStamps() draws what is waiting.
 const stampQueues = stampPrograms.map(() => ({ shape: new Float32Array(STAMP_BATCH * 4), tint: new Float32Array(STAMP_BATCH * 4), extra: new Float32Array(STAMP_BATCH * 4), n: 0 }));
+// The part of the screen (x0, y0, x1, y1) the stamps drawn from now on may colour: all of it, unless a
+// view keeps its shapes to itself (see playSides). Whoever changes it flushes before and after.
+const STAMP_ANYWHERE = [-1, -1, 2, 2];
+let stampClip = STAMP_ANYWHERE;
 
 function stamp (kind, x, y, size, reach, color, a, e0, e1, e2, e3) {
     const q = stampQueues[kind], i = q.n * 4;
@@ -1866,6 +1898,7 @@ function flushStamps (kind) {
     gl.uniform1i(uniforms.uTarget, dye.read.attach(0));
     gl.uniform1f(uniforms.aspectRatio, canvas.width / canvas.height);
     gl.uniform1i(uniforms.count, q.n);
+    gl.uniform4f(uniforms.clip, stampClip[0], stampClip[1], stampClip[2], stampClip[3]);
     gl.uniform4fv(uniforms['shape[0]'], q.shape);
     gl.uniform4fv(uniforms['tint[0]'], q.tint);
     if (uniforms['extra[0]']) gl.uniform4fv(uniforms['extra[0]'], q.extra);
@@ -1876,7 +1909,10 @@ function flushStamps (kind) {
 
 // A soft round spot of dye. radius: in SPLAT_RADIUS units, like a splat's.
 function dotDye (x, y, color, radius) {
-    stamp(STAMP_DOT, x, y, correctRadius(radius / 100.0), 0, color, 0, 0, 0, 0, 0);
+    let variance = correctRadius(radius / 100.0);
+    const v = stageView;
+    if (v) { x = v.x0 + v.w * (v.fx ? 1 - x : x); y = v.y0 + v.h * (v.fy ? 1 - y : y); variance *= v.s * v.s; }
+    stamp(STAMP_DOT, x, y, variance, 0, color, 0, 0, 0, 0, 0);
 }
 
 // A ripple: a ring of dye trailed by up to three more, `gap` apart, whose weights are `lobes`
@@ -1886,7 +1922,12 @@ function dotDye (x, y, color, radius) {
 // the ripple stays a thin moving line instead of filling in, and where two ripples cross they
 // add and cancel like waves. ringRadius, gap: in screen heights. thickness: in SPLAT_RADIUS units.
 function ringDye (x, y, ringRadius, color, thickness, gap, lobes) {
-    const variance = correctRadius(thickness / 100.0);
+    let variance = correctRadius(thickness / 100.0);
+    const v = stageView;
+    if (v) {
+        x = v.x0 + v.w * (v.fx ? 1 - x : x); y = v.y0 + v.h * (v.fy ? 1 - y : y);
+        ringRadius *= v.s; gap *= v.s; variance *= v.s * v.s;
+    }
     stamp(STAMP_RING, x, y, ringRadius, 3.5 * Math.sqrt(variance), color, variance, gap, lobes[0], lobes[1], lobes[2]);
 }
 const RING_RIPPLE = [-0.92, 0, 0];
@@ -1894,6 +1935,14 @@ const RING_RIPPLE = [-0.92, 0, 0];
 // A jellyfish. radius: of the bell, in screen heights. squeeze: 0 relaxed .. 1 contracted.
 // (upX, upY): the unit vector it points along. sway: how far its tentacles hang to one side.
 function bellDye (x, y, radius, squeeze, upX, upY, sway, color) {
+    const v = stageView;
+    if (v) {
+        x = v.x0 + v.w * (v.fx ? 1 - x : x); y = v.y0 + v.h * (v.fy ? 1 - y : y);
+        radius *= v.s;
+        if (v.fx) upX = -upX;
+        if (v.fy) upY = -upY;
+        if (v.fx !== v.fy) sway = -sway;         // a mirror image hangs its tentacles the other way
+    }
     stamp(STAMP_BELL, x, y, radius, 0, color, squeeze, upX, upY, sway, 0);
 }
 
@@ -1905,11 +1954,17 @@ function bellDye (x, y, radius, squeeze, upX, upY, sway, color) {
 // ripple is a true circle on screen for any canvas shape. `thickness` is in
 // config.SPLAT_RADIUS units and controls the width of the ring's cross-section.
 function splatRing (x, y, ringRadius, ringForce, color, thickness = config.SPLAT_RADIUS) {
+    thickness = correctRadius(thickness / 100.0);
+    const v = stageView;
+    if (v) {
+        x = v.x0 + v.w * (v.fx ? 1 - x : x); y = v.y0 + v.h * (v.fy ? 1 - y : y);
+        ringRadius *= v.s; ringForce *= v.s; thickness *= v.s * v.s;
+    }
     ringProgram.bind();
     gl.uniform1f(ringProgram.uniforms.aspectRatio, canvas.width / canvas.height);
     gl.uniform2f(ringProgram.uniforms.point, x, y);
     gl.uniform1f(ringProgram.uniforms.radius, ringRadius);
-    gl.uniform1f(ringProgram.uniforms.thickness, correctRadius(thickness / 100.0));
+    gl.uniform1f(ringProgram.uniforms.thickness, thickness);
     // Velocity pass — radial outward push along the annulus
     gl.uniform1i(ringProgram.uniforms.uTarget, velocity.read.attach(0));
     gl.uniform1f(ringProgram.uniforms.velocityPass, 1.0);
@@ -1930,7 +1985,7 @@ function splatRing (x, y, ringRadius, ringForce, color, thickness = config.SPLAT
 // UV coordinates.
 const KALEIDO_SYMMETRY = 6;
 function emitKaleido (x, y, dx, dy, color) {
-    const aspect = canvas.width / canvas.height;
+    const aspect = viewAspect();
     const px = (x - 0.5) * aspect, py = y - 0.5;
     const vx = dx * aspect,        vy = dy;
     for (let k = 0; k < KALEIDO_SYMMETRY; k++) {
@@ -2231,6 +2286,134 @@ class Rhythm {
     }
 }
 
+// ============================================================
+// STEREO — where the sound sits between the two channels.
+//
+// Rhythm hears the two channels as one. A StereoImage listens to each on its
+// own and says, for the Rhythm of the same signal, how far to one side the
+// things it reports sit: a number from -1 (in the left channel only) through
+// 0 (the same in both) to 1 (in the right channel only), written into it as
+//   R.low.pan, R.mid.pan, R.high.pan      the latest hit of that range
+//   R.low.lean, R.mid.lean, R.high.lean   its sustained sound, the level
+//   R.pan                                 the sound as a whole
+// It keeps the same for the six display bands (bandLean) and for all the new
+// sound of this frame (fluxPan). A hit's place is read from the new sound in
+// each channel on the frame the hit is called, and again if it grows; a
+// level's from each channel's amplitude, which is up at once and lets go
+// slowly, so a sound is in its place from its first frame.
+// How big a level difference counts as "all the way to one side" is the
+// panel's Surround contrast (stereoRange): music is rarely mixed hard left and
+// right, so a few dB already move things clearly.
+// Surround (see SURROUND) draws each channel's share on its own side.
+// ============================================================
+const STEREO_EPS = RHYTHM_SILENCE * 30;         // quieter than this is no sound: both channels alike
+function stereoRange () { return 3 + 16 * (1 - AUDIO.SURROUND_CONTRAST); }      // dB between the channels that put a sound fully on one side
+// where a sound sits, from its amplitude in each channel ...
+function stereoPan (left, right) {
+    return Math.max(-1, Math.min(1, 20 * Math.log10((right + STEREO_EPS) / (left + STEREO_EPS)) / stereoRange()));
+}
+// ... or from its power (the new sound of a hit is measured as power: see StereoImage.update)
+function stereoPanPower (left, right) {
+    return Math.max(-1, Math.min(1, 10 * Math.log10((right + STEREO_EPS * STEREO_EPS) / (left + STEREO_EPS * STEREO_EPS)) / stereoRange()));
+}
+
+class StereoImage {
+    // node: the signal, in two channels
+    constructor (ctx, node) {
+        this.node = node;
+        this.splitter = ctx.createChannelSplitter(2);
+        node.connect(this.splitter);
+        this.analysers = [0, 1].map(ch => {
+            const a = ctx.createAnalyser();
+            a.fftSize = 2048;
+            a.smoothingTimeConstant = 0;
+            a.minDecibels = RHYTHM_MIN_DB;
+            a.maxDecibels = RHYTHM_MAX_DB;
+            this.splitter.connect(a, ch);
+            return a;
+        });
+        const bins = this.analysers[0].frequencyBinCount, binHz = ctx.sampleRate / this.analysers[0].fftSize;
+        this.ranges = RHYTHM_RANGES.map(r => ({ name: r.name, k0: Math.max(1, Math.round(r.lo / binHz)), k1: Math.min(bins - 1, Math.round(r.hi / binHz)) }));
+        this.data = [new Uint8Array(bins), new Uint8Array(bins)];
+        this.history = [0, 1].map(() => Array.from({ length: RHYTHM_HISTORY }, () => new Uint8Array(bins)));
+        this.rise = [new Float64Array(this.ranges.length), new Float64Array(this.ranges.length)];
+        this.level = [new Float64Array(this.ranges.length), new Float64Array(this.ranges.length)];
+        this.bandLevel = [new Float64Array(NUM_BANDS), new Float64Array(NUM_BANDS)];
+        this.bandLean = new Array(NUM_BANDS).fill(0);
+        this.reset();
+    }
+
+    reset () {
+        for (let ch = 0; ch < 2; ch++) {
+            for (const h of this.history[ch]) h.fill(0);
+            this.rise[ch].fill(0); this.level[ch].fill(0); this.bandLevel[ch].fill(0);
+        }
+        this.head = 0;
+        this.loud = [0, 0];
+        this.best = { low: 0, mid: 0, high: 0 };        // the most new sound seen so far in each range's current hit
+        this.bandLean.fill(0);
+        this.fluxPan = 0;
+    }
+
+    disconnect () {
+        try { this.node.disconnect(this.splitter); } catch (e) {}
+        try { this.splitter.disconnect(); } catch (e) {}
+    }
+
+    // R: the Rhythm of the same signal, already updated for this frame. bands: the display bands' bins
+    // ([{ lo, hi }]), when their place is wanted too.
+    update (R, now, bands) {
+        const dt = R.dt, lag = Math.min(RHYTHM_HISTORY - 1, Math.max(1, Math.round(0.030 / dt)));
+        const keep = Math.exp(-dt / 0.12);           // a level is up at once and lets go slowly, in both channels alike
+        const total = [0, 0];
+        for (let ch = 0; ch < 2; ch++) {
+            const cur = this.data[ch], past = this.history[ch][(this.head - lag + RHYTHM_HISTORY) % RHYTHM_HISTORY];
+            this.analysers[ch].getByteFrequencyData(cur);
+            let loud = 0;
+            for (let i = 0; i < this.ranges.length; i++) {
+                // New sound is measured as power, not amplitude: what a hit adds to a channel is then the
+                // same whether or not something else is still ringing there (powers of unrelated sounds add,
+                // amplitudes do not), so a snare's tail on one side does not push the next hat to the other.
+                const r = this.ranges[i];
+                let sum = 0, up = 0;
+                for (let k = r.k0; k <= r.k1; k++) {
+                    const a = RHYTHM_AMP[cur[k]], b = RHYTHM_AMP[past[k]];
+                    sum += a;
+                    if (a > b) up += a * a - b * b;
+                }
+                const n = r.k1 - r.k0 + 1;
+                this.rise[ch][i] = up / n;
+                this.level[ch][i] = Math.max(sum / n, this.level[ch][i] * keep);
+                loud = Math.max(loud, sum / n);
+                total[ch] += up;
+            }
+            this.loud[ch] = Math.max(loud, this.loud[ch] * keep);
+            if (bands) {
+                for (let i = 0; i < bands.length; i++) {
+                    let sum = 0;
+                    for (let k = bands[i].lo; k < bands[i].hi; k++) sum += RHYTHM_AMP[cur[k]];
+                    this.bandLevel[ch][i] = Math.max(sum / (bands[i].hi - bands[i].lo), this.bandLevel[ch][i] * keep);
+                }
+            }
+            this.history[ch][this.head].set(cur);
+        }
+        this.head = (this.head + 1) % RHYTHM_HISTORY;
+
+        const [A, B] = this.rise, BASS = 3;
+        ['low', 'mid', 'high'].forEach((k, i) => {
+            const r = R[k];
+            r.lean = stereoPan(this.level[0][i], this.level[1][i]);
+            // a kick's punch shows in the range above it first (see Rhythm), so a low hit is read from both
+            const a = A[i] + (i === 0 ? A[BASS] : 0), b = B[i] + (i === 0 ? B[BASS] : 0);
+            if (r.struck || (now - r.last <= 70 && a + b > this.best[k])) { this.best[k] = a + b; r.pan = stereoPanPower(a, b); }
+            else if (r.pan === undefined) r.pan = 0;
+        });
+        R.pan = stereoPan(this.loud[0], this.loud[1]);
+        this.fluxPan = stereoPanPower(total[0], total[1]);
+        if (bands) for (let i = 0; i < bands.length; i++) this.bandLean[i] = stereoPan(this.bandLevel[0][i], this.bandLevel[1][i]);
+    }
+}
+
 // What each input was set to last time (its effect in Mix, the input of a multichannel device it
 // listens to, how a MIDI instrument is read), by the device's name, so a rig set up once comes back.
 const SOURCE_PREFS_KEY = 'swirl-sources-v1';
@@ -2276,6 +2459,10 @@ class AudioAnalyzer {
         this.midi = null;                // MIDIAccess, once asked for
         this.main = null;                // the rhythm the modes follow: `rhythm`, or it merged with MIDI instruments'
         this.merged = null;
+        this.stereo = null;              // StereoImage of the mix: where its sound sits between the channels
+        this.bandLean = new Array(NUM_BANDS).fill(0);    // ... each display band (-1 left .. 1 right)
+        this.onsetPan = 0;               // ... the latest onset
+        this.pan = 0;                    // ... the sound as a whole
         this.mixBus = null;              // GainNode summing every source into the analyser
         this._nextSourceId = 1;
         this.currentDeviceId = null;     // last mic device added (for device-picker highlight)
@@ -2309,9 +2496,15 @@ class AudioAnalyzer {
         this.analyser = this.ctx.createAnalyser();
         this.analyser.fftSize = 2048;
         this.analyser.smoothingTimeConstant = 0.7;
-        // Mixer bus: every source's gain connects here; this feeds the analyser.
+        // Mixer bus: every source's gain connects here; this feeds the analyser. Always in two channels
+        // (a mono source sits in the middle), so the mix has a left and a right for Surround; the
+        // analysers below still hear the two as one.
         this.mixBus = this.ctx.createGain();
+        this.mixBus.channelCount = 2;
+        this.mixBus.channelCountMode = 'explicit';
+        this.mixBus.channelInterpretation = 'speakers';
         this.mixBus.connect(this.analyser);
+        this.stereo = new StereoImage(this.ctx, this.mixBus);
         // Rhythm tap on the same bus: unsmoothed, with a window wide enough for a quiet
         // microphone and a loud file alike. See the Rhythm class.
         this.beatAnalyser = this.ctx.createAnalyser();
@@ -2334,40 +2527,97 @@ class AudioAnalyzer {
         }
     }
 
-    // Wire a new source into the mixer: node -> per-source gain -> mixBus.
+    // Wire a new source into the mixer: node -> per-source gain -> (its pan, once it has one) -> out -> mixBus.
     _registerSource ({ kind, node, label, stream = null, mediaEl = null, toDestination = false, channels = 1 }) {
         const gain = this.ctx.createGain();
         node.connect(gain);
-        gain.connect(this.mixBus);
-        // File playback must also reach the speakers; mic / system must NOT
-        // (routing those to the output would feed back / echo).
-        if (toDestination) gain.connect(this.ctx.destination);
+        // What goes on to the mix, always in two channels: a mono source sits in the middle.
+        const out = this.ctx.createGain();
+        out.channelCount = 2;
+        out.channelCountMode = 'explicit';
+        out.channelInterpretation = 'speakers';
+        out.connect(this.mixBus);
         // Its own rhythm, after its fader: in Mix a source can drive an effect of its own (see mixPlan).
         const beat = this.ctx.createAnalyser();
         beat.fftSize = 2048;
         beat.smoothingTimeConstant = 0;
         beat.minDecibels = RHYTHM_MIN_DB;
         beat.maxDecibels = RHYTHM_MAX_DB;
-        gain.connect(beat);
         const src = {
             id: this._nextSourceId++,
-            kind, node, gain, stream, mediaEl, label,
+            kind, node, gain, out, stream, mediaEl, label, toDestination,
             muted: false, level: 1,
             beat, beatData: new Uint8Array(beat.frequencyBinCount),
             rhythm: new Rhythm(this.ctx.sampleRate / beat.fftSize, beat.frequencyBinCount),
-            channels, channel: 0, splitter: null, effect: 'AUTO',
+            channels, channel: 0, routing: [], effect: 'AUTO',
+            pan: 0, panStage: null, image: null,
         };
+        this._wireGain(src);
         // A second source on the same device takes its next input: one interface, several instruments.
+        const lastInput = o => typeof o.channel === 'string' ? 2 * +o.channel.slice(1) : o.channel;
         const twins = this.sources.filter(o => o.label === label && o.channels > 1);
         const pref = sourcePrefs()[label] || {};
-        const ch = twins.length ? Math.max(...twins.map(o => o.channel)) + 1 : (pref.channel || 0);
+        const ch = twins.length ? Math.max(...twins.map(lastInput)) + 1 : (pref.channel || 0);
         this.sources.push(src);
-        if (channels > 1 && ch > 0 && ch <= channels) this.setSourceChannel(src.id, ch, false);
+        if (channels > 1 && ch !== 0) this.setSourceChannel(src.id, ch, false);
         src.effect = this._prefEffect(src);
+        const pan = (sourcePrefs()[this._prefKey(src)] || {}).pan;
+        if (pan) this.setSourcePan(src.id, pan, false);
         this.ready = true;
         if (this.onSourcesChanged) this.onSourcesChanged();
         return src;
     }
+
+    // What a source's fader feeds: its own rhythm analyser, the speakers (a file only: routing a
+    // microphone or a tab to the output would feed back or echo), and the mix — through its pan
+    // if it has one.
+    _wireGain (s) {
+        try { s.gain.disconnect(); } catch (e) {}
+        s.gain.connect(s.beat);
+        if (s.toDestination) s.gain.connect(this.ctx.destination);
+        s.gain.connect(s.panStage ? s.panStage.up : s.out);
+    }
+
+    // Where a source sits between left and right, -1 .. 1 (0: where it is by itself). Only Surround
+    // shows it. A mono source is placed; a stereo one is balanced: the far channel is turned down.
+    // Nothing of this is heard: a file plays to the speakers as it is.
+    setSourcePan (id, pan, remember = true) {
+        const s = this.sources.find(s => s.id === id);
+        if (!s) return;
+        pan = Math.max(-1, Math.min(1, +pan || 0));
+        if (Math.abs(pan) < 0.05) pan = 0;
+        s.pan = pan;
+        if (s.kind === 'midi') {
+            // an instrument without sound: its notes simply are where it is put
+            for (const r of s.rhythm.ranges) { r.pan = pan; r.lean = pan; }
+            s.rhythm.pan = pan;
+        } else {
+            if (!s.panStage && pan !== 0) {
+                const up = this.ctx.createGain(), split = this.ctx.createChannelSplitter(2), merge = this.ctx.createChannelMerger(2);
+                up.channelCount = 2; up.channelCountMode = 'explicit'; up.channelInterpretation = 'speakers';
+                const gains = [this.ctx.createGain(), this.ctx.createGain()];
+                up.connect(split);
+                split.connect(gains[0], 0); split.connect(gains[1], 1);
+                gains[0].connect(merge, 0, 0); gains[1].connect(merge, 0, 1);
+                merge.connect(s.out);
+                s.panStage = { up, split, merge, gains };
+                this._wireGain(s);
+            }
+            this._applyPan(s);
+        }
+        if (remember) saveSourcePref(this._prefKey(s), { pan });
+    }
+
+    // The far channel is turned down by as much as reads as this pan (see stereoRange), all the way at the end.
+    _applyPan (s) {
+        if (!s.panStage) return;
+        const far = Math.abs(s.pan) >= 1 ? 0 : Math.pow(10, -Math.abs(s.pan) * stereoRange() / 20);
+        s.panStage.gains[0].gain.value = s.pan > 0 ? far : 1;
+        s.panStage.gains[1].gain.value = s.pan < 0 ? far : 1;
+    }
+
+    // Surround contrast changed: the pans are set again so they still read as what they say.
+    refreshPans () { for (const s of this.sources) this._applyPan(s); }
 
     // the name a source's choices are remembered under: its device, and the input it listens to
     _prefKey (s) { return s.label + (s.channel ? '#' + s.channel : ''); }
@@ -2376,20 +2626,34 @@ class AudioAnalyzer {
         return SHOW_RIGS.includes(e) ? e : 'AUTO';
     }
 
-    // Which input of a multichannel device a source listens to: 0 = all of them (as the device mixes
-    // them), 1..n = one — the way one audio interface carries a drum mic, a piano and a guitar.
+    // Which inputs of a multichannel device a source listens to: 0 = all of them, 1..n = one, 'p1',
+    // 'p2'… = a stereo pair (inputs 1+2, 3+4…) — the way one audio interface carries a drum mic, a
+    // guitar and a stereo piano. A device with two inputs is heard in stereo as it is; one with more
+    // has no left and right of its own, so all of them are summed.
     setSourceChannel (id, ch, remember = true) {
         const s = this.sources.find(s => s.id === id);
-        if (!s || !s.node || ch < 0 || ch > s.channels) return;
+        if (!s || !s.node) return;
+        const pair = typeof ch === 'string' && ch[0] === 'p' ? +ch.slice(1) : 0;
+        if (pair ? !(pair >= 1 && pair * 2 <= s.channels) : !(ch >= 0 && ch <= s.channels)) return;
         try { s.node.disconnect(); } catch (e) {}
-        if (s.splitter) { try { s.splitter.disconnect(); } catch (e) {} s.splitter = null; }
-        if (ch === 0) s.node.connect(s.gain);
+        for (const n of s.routing) { try { n.disconnect(); } catch (e) {} }
+        s.routing = [];
+        if (ch === 0 && s.channels <= 2) s.node.connect(s.gain);
         else {
-            s.splitter = this.ctx.createChannelSplitter(s.channels);
-            s.node.connect(s.splitter);
-            s.splitter.connect(s.gain, ch - 1);
+            const split = this.ctx.createChannelSplitter(s.channels);
+            s.node.connect(split);
+            s.routing.push(split);
+            if (pair) {
+                const merge = this.ctx.createChannelMerger(2);
+                split.connect(merge, pair * 2 - 2, 0);
+                split.connect(merge, pair * 2 - 1, 1);
+                merge.connect(s.gain);
+                s.routing.push(merge);
+            } else if (ch === 0) {
+                for (let i = 0; i < s.channels; i++) split.connect(s.gain, i);
+            } else split.connect(s.gain, ch - 1);
         }
-        s.channel = ch;
+        s.channel = pair ? 'p' + pair : ch;
         s.rhythm.reset();
         if (remember) {
             saveSourcePref(s.label, { channel: ch });
@@ -2426,7 +2690,10 @@ class AudioAnalyzer {
         }
         try { s.node && s.node.disconnect(); } catch (e) {}
         try { s.gain && s.gain.disconnect(); } catch (e) {}
-        try { s.splitter && s.splitter.disconnect(); } catch (e) {}
+        for (const n of s.routing || []) { try { n.disconnect(); } catch (e) {} }
+        if (s.panStage) for (const n of [s.panStage.up, s.panStage.split, s.panStage.merge, ...s.panStage.gains]) { try { n.disconnect(); } catch (e) {} }
+        if (s.image) s.image.disconnect();
+        try { s.out && s.out.disconnect(); } catch (e) {}
         if (s.stream) s.stream.getTracks().forEach(t => t.stop());
         if (s.mediaEl) {
             s.mediaEl.pause();
@@ -2515,6 +2782,7 @@ class AudioAnalyzer {
             try { this.ctx.close(); } catch (e) {}
             this.ctx = null;
             this.analyser = null;      // rebuild analysers + mix bus on the new context
+            this.stereo = null;
             this.beatAnalyser = null;
             this.rhythm = null;
             this.mixBus = null;
@@ -2581,8 +2849,10 @@ class AudioAnalyzer {
         const rhythm = new NoteRhythm();
         const pref = sourcePrefs()[label] || {};
         if (pref.mapping === 'drums' || pref.mapping === 'keys') rhythm.mode = pref.mapping;
-        const src = { id: this._nextSourceId++, kind: 'midi', label, inputs, rhythm, muted: false, level: 1, channels: 1, channel: 0, effect: 'AUTO' };
+        const src = { id: this._nextSourceId++, kind: 'midi', label, inputs, rhythm, muted: false, level: 1, channels: 1, channel: 0, effect: 'AUTO', pan: 0 };
         src.effect = this._prefEffect(src);
+        this.sources.push(src);
+        this.setSourcePan(src.id, (sourcePrefs()[this._prefKey(src)] || {}).pan || 0, false);
         src.onMessage = e => { if (!src.muted) rhythm.message(e.data, src.level); };
         for (const input of inputs) {
             input.addEventListener('midimessage', src.onMessage);
@@ -2593,7 +2863,6 @@ class AudioAnalyzer {
             if (e.port && inputs.includes(e.port) && inputs.every(i => i.state === 'disconnected')) this.removeSource(src.id);
         };
         this.midi.addEventListener('statechange', src.onState);
-        this.sources.push(src);
         this.ready = true;
         if (this.onSourcesChanged) this.onSourcesChanged();
         return src;
@@ -2705,6 +2974,15 @@ class AudioAnalyzer {
             this.rhythm.update(this.beatData, now, AUDIO.ONSET_SENSITIVITY, AUDIO.ONSET_COOLDOWN_MS);
         }
 
+        // Surround: where the mix sits between its two channels (see StereoImage)
+        const surround = AUDIO.SURROUND && !!this.stereo;
+        if (surround) {
+            this.stereo.update(this.rhythm, now, this.bandBinRanges);
+            for (let i = 0; i < NUM_BANDS; i++) this.bandLean[i] = this.stereo.bandLean[i];
+            if (this.onset) this.onsetPan = this.stereo.fluxPan;
+            this.pan = this.rhythm.pan;
+        }
+
         // Each source's own rhythm (Mix can give each its own effect), and MIDI instruments, which the
         // analysers cannot hear: their notes go into the bands, the volume and the onset, and their hits
         // into the rhythm the modes follow.
@@ -2716,17 +2994,23 @@ class AudioAnalyzer {
             } else if (s.beat) {
                 s.beat.getByteFrequencyData(s.beatData);
                 s.rhythm.update(s.beatData, now, AUDIO.ONSET_SENSITIVITY, AUDIO.ONSET_COOLDOWN_MS);
+                if (surround) {
+                    if (!s.image) s.image = new StereoImage(this.ctx, s.out);
+                    s.image.update(s.rhythm, now, null);
+                }
             }
         }
         if (midi) {
             for (const N of midi) {
                 for (let i = 0; i < NUM_BANDS; i++) {
+                    if (N.bands[i] > this.bands[i]) this.bandLean[i] = N.pan || 0;
                     this.bands[i] = Math.max(this.bands[i], N.bands[i]);
                     this.smoothedBands[i] = Math.max(this.smoothedBands[i], N.bands[i]);
                 }
+                if (N.volume > this.volume) this.pan = N.pan || 0;
                 this.volume = Math.max(this.volume, N.volume);
                 this.smoothedVolume = Math.max(this.smoothedVolume, N.volume);
-                if (N.onset && now - this.lastOnsetTime > AUDIO.ONSET_COOLDOWN_MS) { this.onset = true; this.lastOnsetTime = now; }
+                if (N.onset && now - this.lastOnsetTime > AUDIO.ONSET_COOLDOWN_MS) { this.onset = true; this.lastOnsetTime = now; this.onsetPan = N.pan || 0; }
             }
             const heard = this.sources.some(s => s.kind !== 'midi') ? [this.rhythm, ...midi] : midi;
             this.main = mergeRhythms(this.merged || (this.merged = {}), heard);
@@ -2886,14 +3170,17 @@ function mergeRhythms (out, list) {
     for (const k of ['low', 'mid', 'high', 'bass']) {
         const o = out[k] || (out[k] = { name: k });
         let struck = false, hit = 0, env = 0, level = 0, last = -1e9, strength = 0, struckStrength = 0;
+        let pan = 0, lean = 0;       // where it sits between left and right: its latest hit, its loudest sustained sound
         for (const R of list) {
             const r = R[k];
             if (r.struck) { struck = true; struckStrength = Math.max(struckStrength, r.strength); }
-            hit += r.hit; env = Math.max(env, r.env); level = Math.max(level, r.level);
-            if (r.last > last) { last = r.last; strength = r.strength; }
+            hit += r.hit; env = Math.max(env, r.env);
+            if (r.level > level) { level = r.level; lean = r.lean || 0; }
+            if (r.last > last) { last = r.last; strength = r.strength; pan = r.pan || 0; }
         }
         o.struck = struck; o.hit = hit; o.env = env; o.level = level; o.last = last;
         o.strength = struck ? struckStrength : strength;
+        o.pan = pan; o.lean = lean;
     }
     let lead = list[0];
     for (const R of list) if (R.low.last > lead.low.last) lead = R;
@@ -2902,6 +3189,7 @@ function mergeRhythms (out, list) {
     out.drop = list.some(R => R.drop);
     out.quiet = Math.min(...list.map(R => R.quiet));
     out.loudness = Math.max(...list.map(R => R.loudness));
+    out.pan = list.reduce((best, R) => R.loudness > best.loudness ? R : best, list[0]).pan || 0;
     out.dt = list[0].dt;
     out.beat = list.reduce((n, R) => n + R.beat, 0);
     out.kickEvery = lead.kickEvery; out.kickJitter = lead.kickJitter;
@@ -2938,6 +3226,8 @@ const AUDIO = {
     ONSET_COOLDOWN_MS: 365,   // min gap between consecutive onsets
     ONSET_BURST_BASE: 3,      // splats per onset, baseline
     ONSET_BURST_GAIN: 4.5,    // extra splats per unit of smoothed volume
+    SURROUND: false,          // draw the left channel on one side of the screen and the right on the other
+    SURROUND_CONTRAST: 0.6,   // how small a level difference between the channels already puts a sound on one side
 };
 
 // Soft-saturating brightness curve. Input: energy ≥ 0. Output: ∈ [0, gain).
@@ -3057,7 +3347,7 @@ const TRAJECTORY = {
         // around the center, pushing tangentially (counter-clockwise) with a
         // slight inward pull so dye spirals toward the eye instead of flying
         // off. Geometry is aspect-corrected so the spiral is round on screen.
-        const aspect = canvas.width / canvas.height;
+        const aspect = viewAspect();
         const r = 0.10 + (i / NUM_BANDS) * 0.26;          // height-fraction units
         const theta = t * (0.4 + i * 0.07) + i * 2.4;     // slow per-band drift
         const ca = Math.cos(theta), sa = Math.sin(theta);
@@ -3076,7 +3366,7 @@ const TRAJECTORY = {
         // a random radius from the center — capped so every rotated copy
         // stays on screen for any aspect — at a random angle, pushed in a
         // blend of outward and tangential directions for petal-like swirls.
-        const aspect = canvas.width / canvas.height;
+        const aspect = viewAspect();
         const radMax = Math.min(0.40, 0.45 * aspect);
         const rad = radMax * (0.18 + 0.82 * Math.random());
         const ang = Math.random() * Math.PI * 2;
@@ -3216,7 +3506,23 @@ function applyAudioInputs (audio) {
     // versions, SMOKE, INK, RAINBOW, RANDOM and MIX to the stationary anchors.
     if (RIGS[currentTrajectory] && audio.rhythm && stampsLinked) { runRig(audio); return; }
     rigCurl = 0;
+    if (AUDIO.SURROUND) {
+        // Surround: each channel's share of every band, on its own side of the screen
+        const views = surroundViews(), seed = (Math.random() * 4294967296) >>> 0;
+        try {
+            for (let side = 0; side < 2; side++) {
+                stageView = views[side];
+                withSeed(seed, () => bandInputs(sideBands(audio, side)));
+            }
+        } finally { stageView = null; }
+        return;
+    }
+    bandInputs(audio);
+}
 
+// The band levels as splats: the trajectories that are not choreographed (see TRAJECTORY).
+// audio: anything with smoothedBands, smoothedVolume and onset.
+function bandInputs (audio) {
     const t = performance.now() * 0.001; // seconds
     const traj = TRAJECTORY[currentTrajectory] || TRAJECTORY.ANCHORS;
 
@@ -3388,6 +3694,114 @@ function audioBurst (amount, audio, gain) {
 // ============================================================
 let rigState = null;        // the active rig's memory; rebuilt whenever the trajectory changes
 
+// ============================================================
+// SURROUND — the two channels, side by side.
+//
+// With Surround on, the picture is a stereo image you can see: the left channel
+// draws the left half of the screen and the right channel the right half, as
+// mirror images of each other (on an upright screen: left the top half, right
+// its reflection below). Whatever is drawn — a rig, a layer of MIX or RANDOM,
+// the band splats — is drawn twice, once in each half (stageView), each time
+// following that channel's share of the music (sideRhythm, sideBands): a sound
+// in the middle of the mix shows the same on both sides, so the picture is
+// symmetric; one mixed to the left lights the left side only; one that moves
+// across the mix crosses the screen. Both halves are given the same random
+// numbers (withSeed), which is what makes the middle of the mix a true mirror
+// image. Where things sit is measured by StereoImage; a source can also be
+// placed by hand (its pan, in Sources).
+// ============================================================
+const SURROUND_GAIN = 1;    // each side's dye, against the same rig drawn once over the whole screen
+
+// the two halves: [left channel, right channel]
+// Side by side, what one half draws may run on into the other: a ring spreads across the whole screen,
+// like the sound of one speaker. One above the other, each keeps to its half (clip): the lower one
+// is the upper one's reflection, and a reflection ends at the waterline — which also hides what a
+// rig keeps below its floor (the rest of the rainbow's circle).
+function surroundViews () {
+    return canvas.width >= canvas.height
+        ? [{ x0: 0, y0: 0, w: 0.5, h: 1, fx: false, fy: false, s: 1 }, { x0: 0.5, y0: 0, w: 0.5, h: 1, fx: true, fy: false, s: 1 }]
+        : [{ x0: 0, y0: 0.5, w: 1, h: 0.5, fx: false, fy: false, s: 0.5, clip: true }, { x0: 0, y0: 0, w: 1, h: 0.5, fx: false, fy: true, s: 0.5, clip: true }];
+}
+
+// How much of something at `pan` (-1 left .. 1 right) a side gets: all of it up to the middle, then less.
+function sideGain (pan, side) {
+    return side ? (pan >= 0 ? 1 : 1 + pan) : (pan <= 0 ? 1 : 1 - pan);
+}
+
+// A rhythm as one side hears it: the same hits at the same moments, each as strong as that side's
+// share of it. (A hit that is not on this side at all still happens, at no strength: both sides then
+// keep the same count of beats, and stay mirror images when the sound comes back to the middle.)
+function sideRhythm (R, side) {
+    const out = Object.create(R);
+    for (const k of ['low', 'mid', 'high']) {
+        const r = R[k], hit = sideGain(r.pan || 0, side);
+        out[k] = { name: k, struck: r.struck, last: r.last, hit: r.hit * hit, strength: r.strength * hit, env: r.env * hit, level: r.level * sideGain(r.lean || 0, side) };
+    }
+    const snare = sideGain(R.mid.pan || 0, side);
+    out.snare = R.snare > 0 ? Math.max(1e-4, R.snare * snare) : 0;
+    out.snareEnv = R.snareEnv * snare;
+    out.loudness = R.loudness * sideGain(R.pan || 0, side);
+    out.drop = R.drop && sideGain(R.low.pan || 0, side) > 0.3;
+    return out;
+}
+
+// The band levels as one side hears them (see bandInputs).
+function sideBands (audio, side) {
+    return {
+        smoothedBands: audio.smoothedBands.map((v, i) => v * sideGain(audio.bandLean[i], side)),
+        smoothedVolume: audio.smoothedVolume * sideGain(audio.pan, side),
+        onset: audio.onset && sideGain(audio.onsetPan, side) > 0.3,
+    };
+}
+
+// Runs fn with Math.random() giving the sequence that belongs to `seed`.
+function withSeed (seed, fn) {
+    const random = Math.random;
+    let a = seed | 0;
+    Math.random = () => {
+        a = a + 0x6D2B79F5 | 0;
+        let t = Math.imul(a ^ a >>> 15, 1 | a);
+        t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+        return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+    try { return fn(); } finally { Math.random = random; }
+}
+
+// One rig for one frame, once on each side (see SURROUND). holder keeps its two memories
+// (holder.sides); R is the rhythm it follows; gain scales its dye; onKick: it starts on the kick
+// being counted right now, and gets that kick. Returns the curl it asked for.
+function playSides (c, holder, name, R, gain = 1, onKick = false) {
+    const views = surroundViews(), seed = (Math.random() * 4294967296) >>> 0;
+    const kept = { S: c.S, R: c.R, dt: c.dt, step: c.step, F: c.F, gain: c.gain, punch: c.punch, duck: c.duck, seen: c.seen, aspect: c.aspect };
+    let curl = 0;
+    try {
+        if (!holder.sides) {
+            holder.sides = views.map(view => {
+                stageView = view;
+                return withSeed(seed, () => Object.assign({ name, jets: [], strokes: [], sweeps: [] }, RIGS[name].init()));
+            });
+        }
+        for (let side = 0; side < 2; side++) {
+            const heard = sideRhythm(R, side);
+            rigFollow(c, onKick ? retrigger(heard) : heard);
+            c.S = holder.sides[side];
+            c.gain *= gain * SURROUND_GAIN;
+            const view = stageView = views[side];
+            c.aspect = viewAspect();
+            rigCurl = 0;
+            if (view.clip) { flushStamps(); stampClip = [view.x0, view.y0, view.x0 + view.w, view.y0 + view.h]; }
+            withSeed(seed, () => { RIGS[name].frame(c); runJets(c); runStrokes(c); runSweeps(c); });
+            if (view.clip) { flushStamps(); stampClip = STAMP_ANYWHERE; }
+            curl = Math.max(curl, rigCurl);
+        }
+    } finally {
+        stageView = null;
+        stampClip = STAMP_ANYWHERE;
+        Object.assign(c, kept);
+    }
+    return curl;
+}
+
 // A colour from the active palette. v: brightness (may exceed 1); h: 0..1, where inside the
 // palette — left out, a random place, like paletteColor().
 function rigColor (v, h) {
@@ -3554,6 +3968,14 @@ function newLayer (name) {
 // one of its own (MIX with instruments); otherwise it hears what the whole rig hears.
 // Returns the curl it asked for.
 function playLayer (c, layer, onKick, gain = 1, follow = null) {
+    if (AUDIO.SURROUND) {
+        // once on each side, each following its own channel's share (see SURROUND)
+        const colours = { ...PALETTE };
+        if (layer.palette) Object.assign(PALETTE, layer.palette);
+        rigCurl = playSides(c, layer, layer.name, follow || c.R, gain, onKick);
+        Object.assign(PALETTE, colours);
+        return rigCurl;
+    }
     const S = c.S, R = c.R, g = c.gain, palette = { ...PALETTE };
     const kept = follow ? { dt: c.dt, step: c.step, F: c.F, punch: c.punch, duck: c.duck, seen: c.seen } : null;
     if (follow) rigFollow(c, follow);
@@ -3638,10 +4060,13 @@ function runRig (audio) {
     // dye for an energy x: soft-clipped like every other splat, `mult` times the panel's colour gain at most
     c.dye = (x, mult, h) => rigColor(softColor(x, c.gain * mult, AUDIO.COLOR_KNEE), h);
     rigCurl = 0;
-    rig.frame(c);
-    runJets(c);
-    runStrokes(c);
-    runSweeps(c);
+    if (AUDIO.SURROUND && !rig.plays) rigCurl = playSides(c, rigState, name, R);     // RANDOM and MIX: their layers do (see playLayer)
+    else {
+        rig.frame(c);
+        runJets(c);
+        runStrokes(c);
+        runSweeps(c);
+    }
     flushStamps();
 }
 
@@ -3845,7 +4270,7 @@ const RIGS = {
     // them. With no beat to follow they keep their own slow pulse.
     AQUA: {
         init () {
-            const n = canvas.width > canvas.height ? 5 : 3, jellies = [];
+            const n = viewAspect() > 1 ? 5 : 3, jellies = [];
             for (let i = 0; i < n; i++) {
                 const x = 0.1 + 0.8 * (i + 0.5) / n + (Math.random() - 0.5) * 0.05, y = 0.2 + 0.4 * ((i * 0.618034 + 0.3) % 1);
                 jellies.push({
@@ -4160,6 +4585,7 @@ const RIGS = {
     // so the change lands on the beat — or at once on a drop, or after twelve seconds when
     // there is no beat to count. The new one starts with the kick it lands on.
     RANDOM: {
+        plays: true,
         init: () => ({ layer: null, since: 0, kicks: 0, solid: null }),
         frame (c) {
             const { R, S } = c, kick = solidKick(S, R);
@@ -4179,6 +4605,7 @@ const RIGS = {
     // Every four bars, or on a drop, the one that has played longest leaves and another of
     // its kind comes in.
     MIX: {
+        plays: true,
         init: () => ({ layers: [], since: 0, kicks: 0, solid: null, bound: null }),
         frame (c) {
             // instruments, each with an effect of its own (see mixPlan): a layer per source, kept while
@@ -4310,6 +4737,15 @@ function autoplayTick () {
         rigRetrigger = kick;
         AUTOPLAY.since = 0; AUTOPLAY.kicks = 0;
     }
+}
+
+// Surround on or off (see SURROUND): the switch beside autoplay, the panel's toggle, and the Sources
+// rows, which show a pan only while it is on.
+function setSurround (on) {
+    AUDIO.SURROUND = !!on;
+    const b = document.getElementById('surround-toggle');
+    if (b) b.classList.toggle('active', AUDIO.SURROUND);
+    if (window.__renderMixer) window.__renderMixer();
 }
 
 function setAutoplay (on) {
@@ -4543,6 +4979,7 @@ const STRINGS = {
         'Settings': '设置',
         'present': '展示',
         'autoplay': '自动播放',
+        'surround': '环绕',
         'OFF': '关',
         'Smoke': '烟雾',
         'Ink': '墨色',
@@ -4596,6 +5033,18 @@ const STRINGS = {
         'Drums': '鼓组',
         'Keys': '键盘',
         'In Mix': '混合中的效果',
+        'All (stereo)': '全部（立体声）',
+        'Pan': '声像',
+        'L': '左',
+        'R': '右',
+        'C': '中',
+        'With Surround on, Pan puts a source on the left or the right of the screen.': '开着「环绕」时，「声像」决定这路音源画在屏幕的左边还是右边。',
+        'Surround': '环绕',
+        'Surround contrast': '环绕对比度',
+        'Shows the stereo image. The left channel draws the left half of the screen and the right channel the right half, as mirror images (on an upright screen: the top half and its reflection below). A sound in the middle of the mix looks the same on both sides; one mixed to one side lights that side only. Needs a stereo source (a file, a tab, a stereo input) — or place each source by hand with its Pan, in Sources.':
+            '把立体声画出来：左声道画屏幕左半边，右声道画右半边，互为镜像（竖屏时是上半边和它在下方的倒影）。混音里居中的声音两边一样；偏向一边的只亮那一边。需要立体声音源（文件、标签页、立体声输入）——也可以在「音源」里用每路的「声像」手动摆位置。',
+        'How small a level difference between left and right already puts a sound on one side. LOW = only what is mixed hard left or right leaves the middle. HIGH = a slight lean is enough. Only matters with Surround on.':
+            '左右声道相差多少，就算声音在一边。低 = 只有混到最左或最右的声音才离开中间。高 = 稍微偏一点就够。只在开着「环绕」时有用。',
         'Auto': '自动',
         'In Mix, each source can play an effect of its own.': '在「混合」里，每路音源可以各自驱动一种效果。',
         'This browser has no MIDI. Use Chrome or Edge on a computer — Safari doesn’t support it.': '这个浏览器不支持 MIDI。请用电脑上的 Chrome 或 Edge（Safari 不支持）。',
@@ -5039,6 +5488,12 @@ const PANEL_SCHEMA = [
               options: ['RANDOM', 'MIX', 'ANCHORS', 'LISSAJOUS', 'ORBIT', 'SINE_WAVE', 'SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE'],
               tip: 'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = raindrops that land on the beat. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare.',
               get: () => currentTrajectory, set: v => currentTrajectory = v },
+            { type: 'toggle', label: 'Surround',
+              tip: 'Shows the stereo image. The left channel draws the left half of the screen and the right channel the right half, as mirror images (on an upright screen: the top half and its reflection below). A sound in the middle of the mix looks the same on both sides; one mixed to one side lights that side only. Needs a stereo source (a file, a tab, a stereo input) — or place each source by hand with its Pan, in Sources.',
+              get: () => AUDIO.SURROUND, set: v => setSurround(v) },
+            { type: 'range', label: 'Surround contrast', min: 0, max: 1, step: 0.01,
+              tip: 'How small a level difference between left and right already puts a sound on one side. LOW = only what is mixed hard left or right leaves the middle. HIGH = a slight lean is enough. Only matters with Surround on.',
+              get: () => AUDIO.SURROUND_CONTRAST, set: v => { AUDIO.SURROUND_CONTRAST = +v; if (window.__audio) window.__audio.refreshPans(); } },
             { type: 'range', label: 'Band threshold', min: 0,    max: 0.3,  step: 0.005,
               tip: 'Frequency bands quieter than this are ignored. Raise to filter background noise (room hum, faint mic pickup).',
               get: () => AUDIO.BAND_THRESHOLD, set: v => AUDIO.BAND_THRESHOLD = +v },
@@ -5386,6 +5841,7 @@ function syncUIFromState () {
     });
     applyFilter();   // also re-syncs the .filters tab bar active state
     applyMaterial(); // same for the .materials tab bar
+    setSurround(AUDIO.SURROUND);     // the switch beside autoplay
     refreshPanel();  // re-syncs every panel slider / toggle / select
 }
 
@@ -5786,6 +6242,29 @@ window.addEventListener('DOMContentLoaded', () => {
             ctrl.appendChild(rm);
             row.appendChild(ctrl);
 
+            // Surround: where the source sits between left and right
+            if (AUDIO.SURROUND) {
+                const panRow = document.createElement('label');
+                panRow.className = 'mixer-pan';
+                const cap = document.createElement('span');
+                cap.textContent = t('Pan');
+                const pan = document.createElement('input');
+                pan.type = 'range';
+                pan.className = 'mixer-fader';
+                pan.min = '-1'; pan.max = '1'; pan.step = '0.05';
+                pan.value = String(s.pan || 0);
+                const where = document.createElement('span');
+                where.className = 'mixer-pct';
+                const say = v => { where.textContent = Math.abs(v) < 0.05 ? t('C') : (v < 0 ? t('L') : t('R')) + ' ' + Math.round(Math.abs(v) * 100); };
+                say(s.pan || 0);
+                pan.addEventListener('input', () => { audio.setSourcePan(s.id, +pan.value); say(s.pan); });
+                pan.addEventListener('change', () => { pan.value = String(s.pan); });       // settles on the middle when let go near it
+                panRow.appendChild(cap);
+                panRow.appendChild(pan);
+                panRow.appendChild(where);
+                row.appendChild(panRow);
+            }
+
             // which input of the device it listens to, how a MIDI instrument is read, what it plays in Mix
             const opts = document.createElement('div');
             opts.className = 'mixer-opts';
@@ -5807,9 +6286,11 @@ window.addEventListener('DOMContentLoaded', () => {
                 opts.appendChild(wrap);
             };
             if (s.channels > 1) {
-                const inputs = [['0', t('All')]];
+                // all of the device, one input, or (more than two inputs) a stereo pair: 1+2, 3+4…
+                const inputs = [['0', s.channels === 2 ? t('All (stereo)') : t('All')]];
                 for (let i = 1; i <= s.channels; i++) inputs.push([String(i), String(i)]);
-                mkSel('Input', inputs, String(s.channel), v => { audio.setSourceChannel(s.id, +v); renderMixer(); });
+                if (s.channels > 2) for (let k = 1; k * 2 <= s.channels; k++) inputs.push(['p' + k, `${k * 2 - 1}+${k * 2}`]);
+                mkSel('Input', inputs, String(s.channel), v => { audio.setSourceChannel(s.id, v[0] === 'p' ? v : +v); renderMixer(); });
             }
             if (s.kind === 'midi') {
                 mkSel('Read as', [['auto', t('Auto')], ['drums', t('Drums')], ['keys', t('Keys')]], s.rhythm.mode, v => audio.setSourceMapping(s.id, v));
@@ -5824,7 +6305,7 @@ window.addEventListener('DOMContentLoaded', () => {
         });
         const note = document.createElement('div');
         note.className = 'mixer-note';
-        note.textContent = t('In Mix, each source can play an effect of its own.');
+        note.textContent = t('In Mix, each source can play an effect of its own.') + (AUDIO.SURROUND ? ' ' + t('With Surround on, Pan puts a source on the left or the right of the screen.') : '');
         sec.appendChild(note);
     }
     // the modes' names, as their tabs show them
@@ -6008,6 +6489,8 @@ window.addEventListener('DOMContentLoaded', () => {
 
     // Autoplay: the scene changes by itself, on the beat (see AUTOPLAY)
     document.getElementById('autoplay-toggle').addEventListener('click', () => setAutoplay(!AUTOPLAY.on));
+    document.getElementById('surround-toggle').addEventListener('click', () => { setSurround(!AUDIO.SURROUND); refreshPanel(); });
+    setSurround(AUDIO.SURROUND);        // as saved
 
     // Filter tab bar — keeps tabs + panel select in sync via filterState
     document.querySelectorAll('.filters button').forEach(btn => {
