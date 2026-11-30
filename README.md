@@ -15,7 +15,7 @@ music and the fluid responds in colour, intensity and rhythm.
 - **10 mode presets** — each a complete scene (physics + trajectory + palette):
   Smoke (fog cannons fired by the drums) · Ink (brush strokes written on the
   beat) · Rainbow (a rainbow on the kick, a prism on the snare) · Aqua (jellyfish
-  that swim on the kick) · Blink (raindrops landing on the beat) · Vortex (a
+  that swim on the kick) · Blink (drops falling into a pond on the beat) · Vortex (a
   whirlpool that winds in a new arm on every kick) · Kaleido (a mandala drawn
   ring by ring) · Comet (a meteor shower) · Pulse (rings out on the kick, in on
   the snare) · Mix (two or three of them at once, each in its own colours)

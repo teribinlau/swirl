@@ -59,6 +59,16 @@ const CONFIGS = [
             const rig = await page.evaluate(() => typeof RIGS !== 'undefined' && !!eval('RIGS')[eval('currentTrajectory')]);
             row.push(`${mode}${rig ? '*' : ''} ${light.toFixed(3)}`);
             if (light < 0.004) { failed = true; row[row.length - 1] += ' (DARK)'; }
+            // Blink drips into a pond (see WATER in the app): the pond is there, shows, and has waves in it.
+            // (A GPU without its shaders gets rings of dye instead: reported, not a failure.)
+            if (mode === 'BLINK' && rig) {
+                const pond = await page.evaluate(() => typeof waterReady !== 'function' ? null
+                    : { ready: waterReady(), shows: !!(water && water.field && water.amount > 0), drops: water ? water.drops.length : 0, cells: water && water.field ? [water.field.width, water.field.height] : null });
+                if (pond) {
+                    row[row.length - 1] += pond.ready ? ` (pond ${pond.cells ? pond.cells.join('x') : '-'}${pond.shows ? '' : ', NOT SHOWN'})` : ' (no pond on this GPU: rings)';
+                    if (pond.ready && !pond.shows) failed = true;
+                }
+            }
         }
         // the Random trajectory, then autoplay, a few seconds each
         await page.evaluate(() => { applyPreset('SMOKE'); currentTrajectory = 'RANDOM'; });

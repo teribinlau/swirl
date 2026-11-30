@@ -149,7 +149,7 @@ over any analysed soundtrack, and the soundtrack generator knows where every dru
 - `node tools/drawcost.js <MODE>` counts the draw calls and pixels a mode costs per frame.
 - `npm run check` loads the app on its own in WebGL 2, in WebGL 1 and as a phone held upright,
   clicks through every mode and reports page errors, shaders that failed and modes that draw
-  nothing.
+  nothing — and whether Blink got its pond (the wave field it drips into) or fell back to rings.
 - `beatstrip.py`, `groove.js` and `drawcost.js` take `--app <dir>` to run another build of the app
   (an older checkout of `public/`) for a before / after pair.
 - Stereo: `python3 audio/stereo_test.py audio/test` writes a test signal with every drum put left,

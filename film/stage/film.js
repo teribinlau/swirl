@@ -126,6 +126,7 @@
         for (const f of w.eval('[dye.read, dye.write, velocity.read, velocity.write, pressure.read, pressure.write]')) {
             gl.bindFramebuffer(gl.FRAMEBUFFER, f.fbo); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
         }
+        if (w.eval('typeof calmWater') === 'function') w.calmWater();       // the pond of the Blink mode (absent in older builds of the app)
         w.__seed(seed);
         const a = w.__audio;
         a.smoothedBands.fill(0); a.bands.fill(0); a.smoothedVolume = 0; a.volume = 0; a.onset = false;
