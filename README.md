@@ -39,18 +39,26 @@ music and the fluid responds in colour, intensity and rhythm.
   given an effect (drums → Pulse, piano → Kaleido, guitar → Comet…); Mix then
   plays one layer per source, each following only its own source. Every source
   has its own rhythm analysis for this. Choices are remembered per device
-- **Surround** — the stereo image, drawn. With Surround on (the switch above
-  autoplay, or Settings › Audio → Fluid), the left channel draws the left half
-  of the screen and the right channel the right half, as mirror images (on an
-  upright screen: the top half and its reflection below). A sound in the
-  middle of the mix looks the same on both sides, so the picture is symmetric;
-  one mixed to the left lights the left side only; one that moves across the
-  mix crosses the screen. Every mode, Mix, Random and autoplay work with it.
-  Each range's hits and levels are placed on their own (a kick in the middle,
-  hats to the right), measured from the two channels; *Surround contrast* sets
-  how small a level difference already counts as "to one side". Each source
-  also gets a *Pan* in Sources, to place a mono instrument by hand, and an
-  interface's inputs can be taken as stereo pairs (1+2, 3+4…)
+- **Surround** — the picture laid out the way the sound is. With Surround on
+  (the switch above autoplay, or Settings › Audio → Fluid) there is a main
+  picture in the middle, full size, and a smaller one at each side of it,
+  mirror images of each other. The middle of the mix — what is the same in both
+  channels: usually the kick, the bass, a voice — stays in the middle; what is
+  more on the left or the right is drawn at that side; what is wide (as loud
+  left as right, but not the same sound: a pad, a room) is drawn at both. When
+  the whole sound moves to one side the main picture slides there, and with
+  nothing in the middle — a player on each side — the two sides share the
+  screen. On an upright screen the sides are the top and the bottom. Every
+  mode, Mix, Random and autoplay work with it.
+  - *Surround spread* plays the middle on the sides too: the kick and
+    sustained sound at both, quieter; hats, notes and snares at one side and
+    then the other. The main picture stays as it is, and a mono source fills
+    the stage as well
+  - *Surround contrast* sets how small a level difference between the
+    channels already counts as "to one side"
+  - each source gets a *Pan* in Sources, to place it by hand (its picture
+    glides there), and an interface's inputs can be taken as stereo pairs
+    (1+2, 3+4…)
 - **12 post-processing filters**: CSS (Frost, Dream, Grain, Vignette), SVG
   displacement glass (Ripple, Pebbled, Diamond, Molten) and WebGL shader
   filters (fluted Reeded glass, true Halftone, ASCII, 1-bit Dither)

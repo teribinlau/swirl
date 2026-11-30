@@ -153,11 +153,20 @@ over any analysed soundtrack, and the soundtrack generator knows where every dru
 - `beatstrip.py`, `groove.js` and `drawcost.js` take `--app <dir>` to run another build of the app
   (an older checkout of `public/`) for a before / after pair.
 - Stereo: `python3 audio/stereo_test.py audio/test` writes a test signal with every drum put left,
-  right or in the middle on purpose (`audio/test/stereo.wav`). `tools/analyze.js` also writes each
-  channel's rhythm spectra (`x_beatL.bin`, `x_beatR.bin`), the stage feeds them to
-  the app's `StereoImage`, and `node tools/stereo_eval.js audio/test/stereo` prints where the app
-  hears every kick, snare and hat and checks it against where the generator put them. To see
-  Surround, render any mode with `"set": {"AUDIO.SURROUND": true}` in the look shot's `--cfg`.
+  right or in the middle on purpose, a wide shaker and wide claps, a stretch where everything glides from left to
+  right, and one with a player on each side and nothing in the middle (`audio/test/stereo.wav`;
+  analyse it with `node tools/analyze.js 1 audio/test/stereo.wav audio/test/stereo`).
+  `tools/analyze.js` also writes each channel's rhythm spectra (`x_beatL.bin`, `x_beatR.bin`), the
+  stage feeds them to the app's `StereoImage`, and `node tools/stereo_eval.js audio/test/stereo`
+  prints where the app hears every kick, snare and hat and how wide, and checks it against what the
+  generator did — and that each hit reaches the part of the Surround stage it belongs to, that the
+  main picture goes where the sound is, and that the wings open only with nothing in the middle. On
+  any soundtrack with both channels' spectra (`node tools/stereo_eval.js audio/features2`) it checks
+  what the rigs rely on: no hit without a strength in any part, and a part's share of a hit only
+  grows. To see Surround, render any mode with `"set": {"AUDIO.SURROUND": true}` in the look shot's
+  `--cfg` (add `"AUDIO.SURROUND_SPREAD": 0` to see only what the recording itself puts left and
+  right); `node tools/drawcost.js PULSE --audio audio/features2 --set '{"AUDIO.SURROUND":true}'`
+  says what it costs to draw.
 - Other music: `node tools/analyze.js 1 audio/test/x.wav audio/test/x` analyses any WAV into
   `x.bin` and `x_beat.bin`. With an `x_meta.json` beside them (`{"bpm": …, "kicks": [seconds, …]}`),
   `groove.js --audio audio/test/x`, `beatstrip.py --cfg '{"audio":"audio/test/x"}'` and

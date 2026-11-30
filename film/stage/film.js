@@ -97,7 +97,8 @@
             if (!FILM.beat) throw new Error('audio/features_beat.bin is missing: run `npm run audio`');
             w.__audio.beatAnalyser.getByteFrequencyData = arr => arr.set(FILM.beatAt(FILM.musicFrame));
         }
-        if (w.__audio.stereo) w.__audio.stereo.analysers.forEach((a, ch) => { a.getByteFrequencyData = arr => arr.set(FILM.sideAt(ch, FILM.musicFrame)); });
+        // the stereo image's analysers: left, right, and the two as one (which is what the rhythm analyser hears)
+        if (w.__audio.stereo) w.__audio.stereo.analysers.forEach((a, ch) => { a.getByteFrequencyData = arr => arr.set(ch < 2 ? FILM.sideAt(ch, FILM.musicFrame) : FILM.beatAt(FILM.musicFrame)); });
         FILM.resetFluid();
         // every glyph the UI can show, so no text pops in mid-shot
         const zh = w.eval('STRINGS').zh;
