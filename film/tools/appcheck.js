@@ -1,7 +1,9 @@
 // Smoke test of the app on its own (no film stage): loads ../public in WebGL 2, in WebGL 1 and as
 // a phone in portrait, clicks through every mode with the browser's fake microphone playing, then
-// runs the Random trajectory and autoplay for a few seconds each, and reports page errors, shaders
-// that failed to compile or link, and modes that draw nothing.
+// runs the Random trajectory and autoplay for a few seconds each, then instruments: a fake MIDI drum
+// kit played into Mix with an effect of its own, and the second input of the fake (stereo) microphone
+// as a source; and reports page errors, shaders that failed to compile or link, and modes that draw
+// nothing.
 //   node tools/appcheck.js [--shots]      --shots keeps a screenshot per mode in out/stills/check_*.png
 const { chromium, devices } = require('playwright');
 const { PNG } = require('pngjs');
@@ -20,6 +22,13 @@ const CONFIGS = [
     let failed = false;
     for (const cfg of CONFIGS) {
         const context = await browser.newContext({ ...cfg.context, permissions: ['microphone'] });
+        await context.addInitScript(() => {
+            // a fake Web MIDI drum kit (the browser has no MIDI devices here)
+            const kit = Object.assign(new EventTarget(), { id: 'kit', name: 'Drum Kit', manufacturer: 'Test', type: 'input', state: 'connected', open: () => Promise.resolve() });
+            const access = Object.assign(new EventTarget(), { inputs: new Map([['kit', kit]]), outputs: new Map(), sysexEnabled: false });
+            navigator.requestMIDIAccess = () => Promise.resolve(access);
+            window.__kit = bytes => { const e = new Event('midimessage'); e.data = new Uint8Array(bytes); kit.dispatchEvent(e); };
+        });
         if (cfg.webgl1) await context.addInitScript(() => {
             const get = HTMLCanvasElement.prototype.getContext;
             HTMLCanvasElement.prototype.getContext = function (type, ...rest) { return type === 'webgl2' ? null : get.call(this, type, ...rest); };
@@ -61,6 +70,37 @@ const CONFIGS = [
         const handedBack = await page.evaluate(() => !eval('AUTOPLAY').on);
         row.push(`RANDOM -> ${played}`, `autoplay -> ${auto.mode}/${auto.filter}/${auto.material}, tab click stops it: ${handedBack}`);
         if (!played || !auto.on || !handedBack) failed = true;
+        // instruments: a MIDI kit in Mix with an effect of its own; the microphone's second input as a source
+        const inst = await page.evaluate(async () => {
+            const A = window.__audio;
+            const kit = await A.addMidi('kit');
+            A.setSourceEffect(kit.id, 'PULSE');
+            applyPreset('MIX');
+            const mic = A.sources.find(s => s.kind === 'mic');
+            if (mic && mic.channels > 1) A.setSourceChannel(mic.id, 2);
+            let kicks = 0, snares = 0, n = 0;
+            const t0 = performance.now();
+            await new Promise(res => {
+                (function play () {
+                    const step = n++ % 4;
+                    window.__kit(step % 2 ? [0x99, 38, 100] : [0x99, 36, 110]);
+                    if (performance.now() - t0 < 2500) setTimeout(play, 250); else res();
+                })();
+                (function watch () {
+                    if (A.mainRhythm.low.struck) kicks++;
+                    if (A.mainRhythm.snare > 0) snares++;
+                    if (performance.now() - t0 < 2500) requestAnimationFrame(watch);
+                })();
+            });
+            const plan = (mixPlan() || []).map(p => p.name);
+            const out = { kicks, snares, plan: plan.join('+'), input: mic ? `${mic.channel}/${mic.channels}` : '-' };
+            A.removeSource(kit.id);
+            if (mic && mic.channels > 1) A.setSourceChannel(mic.id, 0);
+            A.setSourceEffect(mic ? mic.id : -1, 'AUTO');
+            return out;
+        });
+        row.push(`MIDI kit: ${inst.kicks} kicks, ${inst.snares} snares heard, Mix plays ${inst.plan}, mic input ${inst.input}`);
+        if (!inst.kicks || !inst.snares || !inst.plan.split('+').includes('PULSE')) failed = true;
         if (logs.length) failed = true;
         console.log(`${cfg.name}: ${JSON.stringify(info)}`);
         console.log('   brightness per mode (* = choreographed): ' + row.join('  '));

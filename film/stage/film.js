@@ -38,16 +38,19 @@
     FILM.clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
 
     // ---------------------------------------------------------------- soundtrack analysis
-    async function loadFeatures () {
-        // SHOTCFG.audio = 'audio/test/break' runs the stage on another analysed soundtrack (<prefix>.bin,
-        // <prefix>_beat.bin, <prefix>_meta.json) — for testing the app's rhythm on other music
-        const other = window.SHOTCFG && window.SHOTCFG.audio, prefix = '/' + (other || 'audio/features');
+    async function loadFeatures (shot) {
+        // shot.audio = 'audio/features2' (film 2) or SHOTCFG.audio = 'audio/test/break' runs the stage on another
+        // analysed soundtrack (<prefix>.bin, <prefix>_beat.bin, <prefix>_meta.json, optionally <prefix>_hits.json)
+        const other = (shot && shot.audio) || (window.SHOTCFG && window.SHOTCFG.audio), prefix = '/' + (other || 'audio/features');
         FILM.feat = new Uint8Array(await (await fetch(prefix + '.bin')).arrayBuffer());
         FILM.featFrames = FILM.feat.length / PER;
         FILM.meta = await (await fetch(other ? prefix + '_meta.json' : '/audio/music_meta.json')).json();               // where the generator put the drums
         FILM.kicks = FILM.meta.kicks;                                                   // kick drum times, seconds
         const beat = await fetch(prefix + '_beat.bin');                                 // the app's unsmoothed rhythm analyser
         FILM.beat = beat.ok ? new Uint8Array(await beat.arrayBuffer()) : null;
+        // what the app's rhythm analyser hears in this soundtrack, frame by frame (tools/rhythm_eval.js --hits)
+        const hits = await fetch(prefix + '_hits.json');
+        FILM.hits = hits.ok ? await hits.json() : null;
     }
     const SILENT_T = new Uint8Array(2048).fill(128), SILENT_F = new Uint8Array(1024);
     const valid = i => i >= 0 && i < FILM.featFrames - 1;
@@ -164,7 +167,7 @@
     FILM.init = async function (name, from = 0) {
         const shot = FILM.shot = FILM.shots[name];
         if (!shot) throw new Error('no shot ' + name);
-        await loadFeatures();
+        await loadFeatures(shot);
         const ctx = FILM.ctx = { shot, f: -1 };
         if (shot.boot !== false) await FILM.boot(shot.bootOptions || {});
         if (shot.setup) await shot.setup(ctx);
@@ -187,7 +190,7 @@
         if (shot.before) shot.before(ctx, f);                 // app state changes (clicks, presets…)
         if (shot.boot !== false && shot.step !== false) FILM.step(shot.start + f);
         if (shot.tick) shot.tick(ctx, f);                     // state tracking that must also run in preroll
-        if (shot.after) shot.after(ctx, f);                   // graphics that read the freshly rendered frame
-        return new Promise(r => requestAnimationFrame(() => r(f)));
+        const done = shot.after && shot.after(ctx, f);        // graphics that read the freshly rendered frame (may load images)
+        return Promise.resolve(done).then(() => new Promise(r => requestAnimationFrame(() => r(f))));
     };
 })();

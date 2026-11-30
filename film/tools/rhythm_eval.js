@@ -33,14 +33,18 @@ for (let i = 0, n = 0; i < frames; i += step, n++) {
 
 // ---- against the ground truth: how many true hits were heard, and how late
 const frameOf = t => t * 60;
+// --missed lists the true hits that went unheard, as bar:16th (bar 5, the 2nd beat = 5:4)
+const where = f => { const st = Math.round(f / (60 * 60 / (meta.bpm || 120) / 4)); return `${Math.floor(st / 16) + 1}:${st % 16}`; };
 function score (name, truth, heard, lo = -1, hi = 4.5) {
-    let found = 0, lat = 0; const used = new Set();
+    let found = 0, lat = 0; const used = new Set(), missed = [];
     for (const t of truth) {
         const f = frameOf(t);
         const j = heard.findIndex((h, idx) => !used.has(idx) && h - f >= lo && h - f <= hi);
         if (j >= 0) { found++; lat += heard[j] + 1 - f; used.add(j); }      // frame h holds the sound up to (h + 1) / 60 s
+        else missed.push(where(f));
     }
     console.log(`${name.padEnd(14)} heard ${found}/${truth.length} (${(100 * found / Math.max(1, truth.length)).toFixed(0)}%)  mean latency ${(lat / Math.max(1, found) * 1000 / 60).toFixed(0)} ms  other hits in the range: ${heard.length - used.size}`);
+    if (args.includes('--missed') && missed.length) console.log('    missed ' + missed.join(' '));
 }
 console.log(`frames ${frames}, sensitivity ${sens}, cooldown ${cool} ms, ${fps} fps`);
 if (meta.kicks) score('kick -> low', meta.kicks, hits.low);
@@ -48,6 +52,11 @@ if (meta.snares) score('snare -> snare', meta.snares, hits.snare);
 if (meta.claps) score('clap -> snare', meta.claps, hits.snare);
 if (meta.hats) score('hat -> high', meta.hats, hits.high);
 const avg = x => x.length ? (x.reduce((p, c) => p + c, 0) / x.length).toFixed(2) : '-';
+// --hits out.json: every hit as [frame, strength], for the film's drum display
+if (opt('hits', null)) {
+    const pack = k => hits[k].map((f, i) => [Math.round(f), +strength[k][i].toFixed(3)]);
+    fs.writeFileSync(opt('hits'), JSON.stringify({ frames, fps, low: pack('low'), snare: pack('snare'), mid: pack('mid'), high: pack('high') }));
+}
 console.log(`strength  low ${avg(strength.low)}  mid ${avg(strength.mid)}  high ${avg(strength.high)}  snare ${avg(strength.snare)}   totals  low ${hits.low.length}  mid ${hits.mid.length}  high ${hits.high.length}  snare ${hits.snare.length}`);
 
 // ---- a readable timeline: one row per bar, one column per 32nd note

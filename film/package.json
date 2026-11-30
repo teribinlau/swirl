@@ -6,6 +6,9 @@
     "audio": "python3 audio/synth.py audio && node tools/analyze.js && python3 tools/sfx.py",
     "render": "python3 tools/render_all.py",
     "encode": "PRESET=medium bash tools/assemble.sh 18 out/SWIRL-demo-1080p60.mp4",
+    "audio2": "python3 audio/synth2.py audio && node tools/analyze.js 1 audio/music2.wav audio/features2 && cp audio/music2_meta.json audio/features2_meta.json && node tools/rhythm_eval.js audio/features2_beat.bin audio/music2_meta.json --hits audio/features2_hits.json --bars 1-0 && python3 tools/sfx2.py",
+    "render2": "python3 tools/tiles.py && python3 tools/render_all.py --film 2",
+    "encode2": "FILM=2 PRESET=medium bash tools/assemble.sh 18 out/SWIRL-demo2-1080p60.mp4",
     "check": "node tools/appcheck.js"
   },
   "dependencies": {

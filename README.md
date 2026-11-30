@@ -24,6 +24,21 @@ music and the fluid responds in colour, intensity and rhythm.
   Rainbow · Aqua · Blink · Vortex · Kaleido · Comet · Pulse
 - **Autoplay** — changes the whole scene (mode, filter, material) on the beat,
   every four bars and at every drop; picking a tab by hand takes over again
+- **Instruments as sources** — besides the microphone, a tab or a file:
+  - an **audio interface**, opened with all its inputs; each source listens to
+    one input (or all of them), so one interface can carry a drum mic, a piano
+    and a guitar as separate sources
+  - **MIDI instruments** (Web MIDI: Chrome, Edge, Firefox; not Safari) — an
+    electronic drum kit, a digital piano, a keyboard. Notes become the same
+    events the rhythm analyser reports: on MIDI channel 10 (drums) the kick, the
+    snare, toms, hi-hats and cymbals; on other channels notes by pitch (below C3
+    bass, C3–B4 middle, C5 and up high), velocity as the strength of each hit,
+    held notes and the sustain pedal as levels. Every mode follows them, with
+    or without a microphone
+- **Mix with an effect per source** — in Settings › Sources each source can be
+  given an effect (drums → Pulse, piano → Kaleido, guitar → Comet…); Mix then
+  plays one layer per source, each following only its own source. Every source
+  has its own rhythm analysis for this. Choices are remembered per device
 - **12 post-processing filters**: CSS (Frost, Dream, Grain, Vignette), SVG
   displacement glass (Ripple, Pebbled, Diamond, Molten) and WebGL shader
   filters (fluted Reeded glass, true Halftone, ASCII, 1-bit Dither)
