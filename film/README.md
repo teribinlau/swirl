@@ -84,6 +84,53 @@ npm run encode2   # out/SWIRL-demo2-1080p60.mp4
   (`MIX_LAYERS`, `RANDOM_PICKS`, `SCENES` in `stage/shots2/live.js`); when they change is the
   app's own doing. Random runs on the water of the Mix preset, the last one clicked.
 
+## The third film: 使用说明 / Instructions for use
+
+A 96-second manual for the app, in Chinese and in English: five steps on paper. The fluid is seen
+two ways: as light in a screen (the app as it is, in a frame on the page) and as ink in the paper
+(the same picture inverted in lightness and multiplied into the page, `#win.ink` in `stage/film3.css`).
+Same stage, its own soundtrack (100 BPM: a beat is 36 frames, a bar 144), shots and type.
+
+```bash
+npm run audio3    # audio/synth3.py, its analyser data, what the app's rhythm analyser hears, effects and mix
+npm run render3   # the nine plates of the specimen sheet (out/tiles3), then 13 chunks per language -> out/shots3_zh, out/shots3_en
+npm run encode3   # out/SWIRL-demo3-zh-1080p60.mp4 and out/SWIRL-demo3-en-1080p60.mp4
+```
+
+One language took 23 minutes to render on 4 cores (`--par 4`); its intermediates are about 3.5 GB.
+One language at a time: `python3 tools/render_all.py --film 3 --lang en`, then
+`FILM=3 FILM_LANG=en bash tools/assemble.sh 18 out/SWIRL-demo3-en-1080p60.mp4`. A single still, in a
+language: `node tools/render.js f3_cover --stills 420 --cfg '{"lang":"en"}'`.
+
+| bars  | frames    | shot       | page                                                                  |
+|-------|-----------|------------|-----------------------------------------------------------------------|
+| 1–4   | 0–575     | `f3_cover` | a drop of ink lands; the cover, its seal                              |
+| 5–6   | 576–863   | `f3_need`  | "You will need": a browser, some sound, a pair of eyes                |
+| 7–14  | 864–2015  | `f3_start` | step 1, open the page; step 2, feed it sound (sources, the mixer)     |
+| 15–22 | 2016–3167 | `f3_modes` | step 3, pick a mode: a click on every downbeat                        |
+| 23    | 3168–3311 | `f3_spec`  | the nine modes over one bar, printed as nine plates of ink            |
+| 24–30 | 3312–4319 | `f3_yours` | step 4, make it yours: materials, eight filters, the settings panel   |
+| 31–35 | 4320–5039 | `f3_auto`  | step 5, let it play: Mix, Autoplay, Surround, Present                 |
+| 36–40 | 5040–5759 | `f3_end`   | the app as the whole frame; the back cover                            |
+
+- Every text is written twice, `K3.L(zh, en)` in `stage/shots3/`; `--cfg '{"lang":"en"}'` picks the
+  language of the page and of the app's own interface (`stage/kit3.js`).
+- The parts of a page are in `stage/kit3.js`: the app's window with a zoom inside a fixed frame
+  (`K3.win`), the step number that rolls over (`K3.step`), lists that tick themselves off, hairlines
+  and brackets that point at the interface, and the ways one page covers another (sheets, a disc,
+  doors, slats).
+- The modes are shown as the app ships them, except Kaleido and Comet, played with the panel's colour
+  gain raised as in the second film (`K3.mode`). Materials and filters are clicked, so they come with
+  the app's own defaults.
+- A page that changes without the app being seen to jump is always covered at the cut: every shot
+  boots its own app.
+- `f3_spec` runs without the app: its nine plates are rendered by the `f3_tile_*` shots
+  (`tools/tiles.py --film 3`) and shown as images.
+- What the film picks for the app's random choices: Mix's three modes and the scene Autoplay turns to
+  (`MIX_LAYERS`, `SCENE` in `stage/shots3/auto.js`), the two scenes of the finale (`SCENES` in
+  `stage/shots3/end.js`). The second of those comes when the app's own kick counter reaches sixteen;
+  the shot starts the counter at 10, where it would stand had Autoplay been on since bar 32.
+
 ## How it works
 
 - `stage/index.html` hosts the app in an iframe. `stage/appinit.js` gives it a fake clock, a seeded
@@ -181,3 +228,6 @@ over any analysed soundtrack, and the soundtrack generator knows where every dru
 - Tooltips appear once the pointer has rested on a control for 8 frames; the app shows them at once.
 - Pulse is shown with a tuned splat force, radius and diffusion; with the factory values its rings
   stretch into a column.
+- In the third film the browser's question about the microphone is drawn by the film (a browser's own
+  prompt is outside the page), and so is the address bar. The two loudspeakers of step 5 light up
+  from the conga pattern of the soundtrack's generator, not from the app.

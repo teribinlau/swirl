@@ -1,0 +1,187 @@
+/* Film 3 — "Instructions for Use". A manual on paper: cream stock, ink, one red and one blue, serif
+   display type, line pictograms. The fluid is seen two ways: as ink on the page (the app's picture
+   inverted and multiplied into the paper) and as light in a screen (the app as it is).
+   Everything is scoped to body.f3, which K3.begin() sets, so the first two films are untouched. */
+:root {
+    --paper: #F1ECE2; --paper-2: #E9E2D5; --f3-ink: #1B1817; --red: #FF4A1C; --blue: #2B3BFF; --rule: rgba(27, 24, 23, .24);
+    --serif-zh: 'Noto Serif SC', serif; --serif-en: 'Instrument Serif', 'Noto Serif SC', serif;
+    --num: 'Fraunces Variable', 'Instrument Serif', serif;
+    --sans3: 'Inter Tight Variable', 'Noto Sans SC', sans-serif;
+}
+body.f3 { color: var(--f3-ink); font-family: var(--sans3); }
+body.f3, body.f3 #stage, body.f3 #bg { background: var(--paper); }
+body.f3 #app { background: #000; }
+/* the app as ink: inverted in lightness, hue kept, multiplied into the page */
+body.f3 #win.ink { mix-blend-mode: multiply; background: #fff; }
+body.f3 #win.ink #app { filter: invert(1) hue-rotate(180deg); }
+body.f3 #win.ink #inapp { display: none; }
+.f3-grain { position: absolute; inset: 0; pointer-events: none; opacity: .55; mix-blend-mode: multiply;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='420' height='420'><filter id='n' x='0' y='0' width='100%25' height='100%25'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' seed='7' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.35  0 0 0 0 0.3  0 0 0 0 0.25  0 0 0 0.22 0'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>"); }
+/* a screen: the frame round the app when it is shown as it is */
+.f3-frame { position: absolute; left: 0; top: 0; border-radius: 18px; box-shadow: 0 0 0 1.5px var(--f3-ink), 0 26px 60px -22px rgba(27, 24, 23, .55), 0 6px 14px -8px rgba(27, 24, 23, .35); pointer-events: none; opacity: 0; }
+
+/* ---------------------------------------------------------------- the page furniture */
+.f3-chrome { position: absolute; inset: 0; pointer-events: none; }
+.f3-chrome .tl { position: absolute; left: 44px; top: 30px; font: 700 10.5px/1 var(--sans3); letter-spacing: .3em; }
+.f3-chrome .tl span { font-weight: 500; opacity: .55; letter-spacing: .2em; margin-left: 10px; }
+.f3-chrome .tr { position: absolute; right: 44px; top: 30px; font: 600 10.5px/1 var(--sans3); letter-spacing: .22em; opacity: .7; text-transform: uppercase; }
+.f3-chrome .bl { position: absolute; left: 44px; bottom: 26px; font: 500 10px/1 var(--sans3); letter-spacing: .2em; opacity: .5; }
+.f3-chrome .br { position: absolute; right: 44px; bottom: 26px; font: 500 10px/1 var(--sans3); letter-spacing: .2em; opacity: .5; }
+.f3-chrome .bar { position: absolute; left: 44px; right: 44px; bottom: 46px; height: 1px; background: var(--rule); }
+.f3-chrome .bar i { position: absolute; left: 0; top: -0.5px; height: 2px; background: var(--f3-ink); width: 0; }
+.f3-chrome .reg { position: absolute; width: 13px; height: 13px; opacity: .4; }
+.f3-chrome .reg::before, .f3-chrome .reg::after { content: ''; position: absolute; background: var(--f3-ink); }
+.f3-chrome .reg::before { left: 6px; top: 0; width: 1px; height: 13px; }
+.f3-chrome .reg::after { left: 0; top: 6px; width: 13px; height: 1px; }
+
+/* ---------------------------------------------------------------- type */
+.f3-t { position: absolute; }
+.f3-k { font: 600 10.5px/1.2 var(--sans3); letter-spacing: .22em; text-transform: uppercase; opacity: .62; white-space: nowrap; }
+.f3-num { font: italic 300 200px/0.8 var(--num); font-variation-settings: 'opsz' 144, 'SOFT' 100, 'WONK' 1; color: var(--red); letter-spacing: -.02em; white-space: nowrap; }
+body.f3.zh .f3-h1 { font: 900 80px/1.1 var(--serif-zh); letter-spacing: .02em; white-space: nowrap; }
+body.f3.en .f3-h1 { font: 400 92px/0.98 var(--serif-en); letter-spacing: -.012em; white-space: nowrap; }
+body.f3.zh .f3-h2 { font: 900 46px/1.15 var(--serif-zh); letter-spacing: .02em; white-space: nowrap; }
+body.f3.en .f3-h2 { font: 400 54px/1 var(--serif-en); letter-spacing: -.008em; white-space: nowrap; }
+body.f3.zh .f3-h3 { font: 700 26px/1.25 var(--serif-zh); letter-spacing: .02em; white-space: nowrap; }
+body.f3.en .f3-h3 { font: 400 31px/1.08 var(--serif-en); white-space: nowrap; }
+.f3-h1 i, .f3-h2 i, .f3-h3 i { font-style: italic; }
+body.f3.zh .f3-h1 i, body.f3.zh .f3-h2 i, body.f3.zh .f3-h3 i { font-style: normal; color: var(--red); }
+body.f3.zh .f3-p { font: 400 18px/1.7 var(--sans3); }
+body.f3.en .f3-p { font: 430 18px/1.45 var(--sans3); letter-spacing: -.002em; }
+.f3-p b { font-weight: 700; }
+.f3-mono { font: 500 15px/1 'JetBrains Mono', monospace; white-space: nowrap; }
+.f3-fig { font: 500 10.5px/1.3 var(--sans3); letter-spacing: .16em; text-transform: uppercase; opacity: .6; white-space: nowrap; }
+/* a line of type that rises out of its own baseline */
+.f3-ln { display: block; overflow: hidden; padding-bottom: .12em; margin-bottom: -.12em; }
+.f3-ln > span { display: inline-block; will-change: transform; }
+.f3-ch { display: inline-block; overflow: hidden; vertical-align: bottom; padding-bottom: .14em; margin-bottom: -.14em; }
+.f3-ch > span { display: inline-block; }
+.f3-rule { position: absolute; height: 1px; background: var(--f3-ink); opacity: .35; transform-origin: 0 50%; }
+.f3-chip { display: inline-block; font: 600 11px/1 var(--sans3); letter-spacing: .14em; border: 1.2px solid var(--f3-ink); border-radius: 99px; padding: 6px 12px; white-space: nowrap; }
+.f3-chip.on { background: var(--f3-ink); color: var(--paper); }
+.f3-chip.red { background: var(--red); border-color: var(--red); color: #fff; }
+.f3-chip.blue { background: var(--blue); border-color: var(--blue); color: #fff; }
+
+/* ---------------------------------------------------------------- pictograms */
+.f3-ico { position: absolute; overflow: visible; }
+.f3-ico * { fill: none; stroke: var(--f3-ink); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.f3-ico .fill { fill: var(--f3-ink); stroke: none; }
+.f3-ico .red { stroke: var(--red); }
+.f3-ico .fillred { fill: var(--red); stroke: none; }
+
+/* ---------------------------------------------------------------- the seal */
+.f3-seal { position: absolute; display: flex; align-items: center; justify-content: center; background: var(--red); color: #fff; mix-blend-mode: multiply; }
+body.f3.zh .f3-seal { width: 104px; height: 104px; border-radius: 12px; font: 900 34px/1.08 var(--serif-zh); letter-spacing: .06em; text-align: center; }
+body.f3.en .f3-seal { width: 118px; height: 118px; border-radius: 50%; font: 700 12px/1.5 var(--sans3); letter-spacing: .24em; text-align: center; }
+.f3-seal::after { content: ''; position: absolute; inset: 6px; border: 1.5px solid rgba(255, 255, 255, .85); border-radius: inherit; }
+
+/* ---------------------------------------------------------------- sheets that cover the page (transitions) */
+.f3-sheet { position: absolute; inset: 0; background: var(--paper); will-change: transform; }
+.f3-sheet.red { background: var(--red); } .f3-sheet.blue { background: var(--blue); } .f3-sheet.ink { background: var(--f3-ink); }
+.f3-sheet::before { content: ''; position: absolute; left: 0; right: 0; top: -28px; height: 28px; background: linear-gradient(to top, rgba(27, 24, 23, .16), rgba(27, 24, 23, 0)); }
+.f3-sheet.flat::before { display: none; }
+/* a sheet of paper has the page's own grain, so a page it has covered can take its place unseen */
+.f3-sheet:not(.red):not(.blue):not(.ink)::after { content: ''; position: absolute; inset: 0; pointer-events: none; opacity: .55; mix-blend-mode: multiply;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='420' height='420'><filter id='n' x='0' y='0' width='100%25' height='100%25'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' seed='7' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.35  0 0 0 0 0.3  0 0 0 0 0.25  0 0 0 0.22 0'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>"); }
+
+/* ---------------------------------------------------------------- cover */
+.f3-chrome { z-index: 50; }
+.f3-sheet { z-index: 40; }
+.f3-word { font: 400 196px/0.86 var(--serif-en); letter-spacing: .012em; white-space: nowrap; }
+.f3-dot { position: absolute; left: 0; top: 0; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: var(--f3-ink); }
+.f3-ring { position: absolute; left: 0; top: 0; border: 1.5px solid var(--f3-ink); border-radius: 50%; }
+
+/* ---------------------------------------------------------------- a step: its number and its name */
+.f3-step { position: absolute; left: 72px; top: 92px; width: 350px; }
+.f3-step .f3-k { position: absolute; left: 3px; top: 0; }
+.f3-step-num { position: absolute; left: -12px; top: 18px; width: 300px; height: 158px; overflow: hidden; }
+.f3-step-num .f3-num { position: absolute; left: 6px; top: 10px; font-size: 190px; transform-origin: 20% 80%; }
+.f3-step .f3-h2 { position: absolute; left: 0; top: 186px; }
+.f3-step .f3-rule { position: absolute; left: 0; top: 256px; width: 300px; }
+.f3-list { position: absolute; }
+.f3-li { position: absolute; left: 0; white-space: nowrap; display: flex; align-items: baseline; gap: 9px; }
+.f3-li-tag { font: italic 400 23px/1 var(--num); color: var(--red); width: 22px; }
+.f3-li-txt { font: 500 17px/1.3 var(--sans3); }
+.f3-ico.f3-li-chk { position: relative; top: 3px; margin-left: 2px; flex: none; }
+.f3-li-chk path { stroke: var(--red); stroke-width: 2.4; }
+.f3-note { font: 500 14px/1.45 var(--sans3); white-space: nowrap; }
+.f3-note b { font-weight: 700; }
+.f3-pin { position: absolute; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; border-radius: 50%; background: var(--red); opacity: 0; }
+
+/* ---------------------------------------------------------------- the top of a browser window */
+.f3-bar { position: absolute; left: 0; top: 0; height: 34px; background: var(--paper-2); border-radius: 14px 14px 0 0; box-shadow: 0 0 0 1.5px var(--f3-ink); display: flex; align-items: center; gap: 6px; padding: 0 14px; overflow: hidden; }
+.f3-bar i { width: 8px; height: 8px; border-radius: 50%; border: 1.3px solid var(--f3-ink); opacity: .65; flex: none; }
+.f3-bar .url { margin-left: 14px; flex: 0 1 360px; height: 21px; border-radius: 99px; border: 1.2px solid var(--rule); background: var(--paper); display: flex; align-items: center; padding: 0 11px; font: 500 12px/1 'JetBrains Mono', monospace; white-space: nowrap; color: var(--f3-ink); }
+.f3-bar .caret { width: 1.5px; height: 12px; background: var(--f3-ink); margin-left: 1px; }
+.f3-bar .load { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--blue); width: 0; }
+/* the browser asking for the microphone (inside the window, in the app's own px) */
+.f3-ask { position: absolute; left: 20px; top: 12px; width: 404px; background: #fff; border-radius: 16px; box-shadow: 0 0 0 2px var(--f3-ink), 0 20px 44px -14px rgba(27, 24, 23, .55); padding: 22px 24px 20px; color: var(--f3-ink); font: 600 21px/1.35 var(--sans3); transform-origin: 0 0; opacity: 0; }
+.f3-ask small { display: block; font: 500 15px/1.3 'JetBrains Mono', monospace; opacity: .6; margin-bottom: 7px; }
+.f3-ask .row { display: flex; gap: 10px; justify-content: flex-end; margin-top: 18px; }
+.f3-ask .btn { font: 600 17px/1 var(--sans3); padding: 11px 21px; border-radius: 99px; border: 2px solid var(--f3-ink); }
+.f3-ask .btn.yes { background: var(--f3-ink); color: #fff; }
+.f3-ask .btn.film-press { background: var(--blue); border-color: var(--blue); }
+/* the film's pointer on a page of the app that is as pale as paper */
+body.f3 .cursor-ring { border-color: var(--red); border-width: 2px; }
+
+/* ---------------------------------------------------------------- sources and their cables */
+.f3-src { position: absolute; left: 0; height: 26px; white-space: nowrap; }
+.f3-src .f3-ico { left: 0; top: 0; }
+.f3-src span { position: absolute; left: 36px; top: 3px; font: 500 15px/1.3 var(--sans3); }
+.f3-src em { position: absolute; left: -15px; top: 9px; width: 7px; height: 7px; border-radius: 50%; background: var(--red); }
+.f3-cable path { stroke-width: 1.2; }
+.f3-plug { position: absolute; width: 7px; height: 11px; margin: -5.5px 0 0 -7px; background: var(--f3-ink); border-radius: 2px 0 0 2px; }
+.f3-bead { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--red); opacity: 0; }
+
+/* ---------------------------------------------------------------- the list of modes; names set in the display face */
+.f3-ml { position: absolute; left: 0; height: 22px; white-space: nowrap; }
+.f3-ml .f3-ico { left: 0; top: 1px; }
+.f3-ml span { position: absolute; left: 30px; top: 0; }
+body.f3.zh .f3-ml span, body.f3.zh .f3-nm { font: 700 17px/22px var(--serif-zh); letter-spacing: .04em; }
+body.f3.en .f3-ml span, body.f3.en .f3-nm { font: 400 21px/22px var(--serif-en); }
+.f3-mark { position: absolute; left: -16px; top: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
+.f3-one { position: absolute; white-space: nowrap; }
+body.f3.zh .f3-one b { font: 900 21px/1.3 var(--serif-zh); letter-spacing: .04em; margin-right: 14px; }
+body.f3.en .f3-one b { font: italic 400 27px/1.1 var(--serif-en); margin-right: 14px; }
+.f3-one span { font: 500 16px/1.3 var(--sans3); opacity: .82; }
+.f3-count { position: absolute; font: italic 300 30px/1 var(--num); font-variation-settings: 'opsz' 144, 'SOFT' 100, 'WONK' 1; white-space: nowrap; text-align: right; }
+.f3-count i { color: var(--red); font-style: italic; display: inline-block; }
+.f3-count small { font: 500 11px/1 var(--sans3); letter-spacing: .2em; opacity: .55; margin-left: 6px; }
+.f3-bracket path { stroke: var(--red); stroke-width: 1.4; }
+/* a plate: a picture of the app printed as ink (an <img> of a rendered tile) */
+.f3-plate { position: absolute; }
+.f3-plate img { display: block; width: 100%; height: 100%; filter: invert(1) hue-rotate(180deg); mix-blend-mode: multiply;
+    /* the print lets go of the paper softly at its edges */
+    -webkit-mask-image: linear-gradient(to right, rgba(0,0,0,0), #000 7%, #000 93%, rgba(0,0,0,0)), linear-gradient(to bottom, rgba(0,0,0,0), #000 11%, #000 89%, rgba(0,0,0,0));
+    -webkit-mask-composite: source-in; mask-composite: intersect; }
+.f3-plate-k { position: absolute; white-space: nowrap; display: flex; align-items: baseline; gap: 8px; }
+.f3-plate-k small { font: italic 300 15px/1 var(--num); color: var(--red); }
+
+/* ---------------------------------------------------------------- the line under a figure that keeps up with the clicks */
+.f3-tick { position: absolute; white-space: nowrap; display: flex; align-items: baseline; gap: 12px; }
+.f3-tick .f3-ln { display: inline-block; vertical-align: bottom; }
+.f3-tick-k { font: 600 10.5px/1 var(--sans3); letter-spacing: .2em; text-transform: uppercase; }
+.f3-tick-n b { display: inline-block; }
+body.f3.zh .f3-tick-n b { font: 900 21px/1.3 var(--serif-zh); letter-spacing: .04em; }
+body.f3.en .f3-tick-n b { font: italic 400 27px/1.12 var(--serif-en); padding-right: 3px; }
+.f3-tick-w span { display: inline-block; font: 500 16px/1.3 var(--sans3); opacity: .82; }
+
+/* ---------------------------------------------------------------- step 5: the stage, and words over the picture */
+.f3-spk { position: absolute; white-space: nowrap; }
+.f3-spk .f3-ico { left: 0; top: 0; }
+.f3-spk span { position: absolute; top: 5px; font: 700 11px/1 var(--sans3); letter-spacing: .2em; }
+.f3-hand { position: absolute; white-space: nowrap; }
+.f3-hand .f3-ico { left: 0; top: 0; }
+.f3-hand span { position: absolute; left: 42px; top: 6px; font: 500 15px/1.4 var(--sans3); }
+.f3-onpic { color: #F6F1E7; text-shadow: 0 2px 34px rgba(0, 0, 0, .6), 0 1px 3px rgba(0, 0, 0, .55); }
+.f3-onpic.f3-k { opacity: .92; }
+.f3-flash { position: absolute; inset: 0; background: var(--paper); opacity: 0; pointer-events: none; z-index: 60; }
+
+/* ---------------------------------------------------------------- the back cover */
+.f3-qr { position: absolute; width: 112px; height: 112px; }
+.f3-recap { position: absolute; white-space: nowrap; display: flex; align-items: baseline; gap: 7px; }
+.f3-recap i { font: italic 300 30px/1 var(--num); font-variation-settings: 'opsz' 144, 'SOFT' 100, 'WONK' 1; color: var(--red); }
+.f3-recap span { font: 600 13.5px/1.2 var(--sans3); }
+
+/* every text of a shot, laid out unseen so that its fonts are there from the first frame (K3.L in kit3.js) */
+.f3-pre { position: absolute; left: 0; top: 0; width: 1200px; height: 10px; overflow: hidden; opacity: 0; pointer-events: none; }

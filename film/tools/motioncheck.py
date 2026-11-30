@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""motioncheck.py <video>: frame-to-frame difference analysis — finds frozen frames and unexpected single-frame jumps."""
+"""motioncheck.py <video> [--film 2|3]: frame-to-frame difference analysis — finds frozen frames and unexpected single-frame jumps."""
 import sys, subprocess, numpy as np
 W, H = 320, 180
 r = subprocess.run(['ffmpeg', '-v', 'error', '-i', sys.argv[1], '-vf', f'scale={W}:{H}:flags=area,format=gray', '-f', 'rawvideo', '-'], capture_output=True)
@@ -18,6 +18,17 @@ if '--film' in sys.argv and sys.argv[sys.argv.index('--film') + 1] == '2':
     # picture is meant to change at once: the tiles fall away, the clicks, random and autoplay switching
     CUTS = set(range(720, 2641, 240)) | {5040}
     known = CUTS | {2880, 3118, 3119, 3120, 3121, 3571, 3572, 3600, 3601, 3602, 3603, 3604, 4529, 4530, 4531, 4532, 4078, 4079, 4080, 4081, 4560, 4561, 4562, 4800, 4801, 4802, 3840, 3841, 3842}
+if '--film' in sys.argv and sys.argv[sys.argv.index('--film') + 1] == '3':
+    # film 3 (a bar is 144 frames): the shots begin under a sheet, so their cuts show nothing; the picture is meant to
+    # change at once where a material or a filter is clicked (step 4), where autoplay changes the scene, and on
+    # the flash into the finale
+    B = lambda bar: (bar - 1) * 144
+    hits = [B(24) + f for f in [72, 144, 252] + [288 + 36 * k for k in range(8)] + [576, 612]] + [B(31) + 144, B(31) + 672, B(36), B(36) + 144, B(36) + 286]
+    hits += [B(15) + 144 * j for j in range(1, 8)]                 # step 3: a click on a mode (Aqua brings its glow, Blink its pond, at once)
+    known = {h + k for h in hits for k in range(0, 4)}
+    known |= set(range(B(24) + 722, B(24) + 732))                  # the tooltip comes up
+    known |= set(range(B(24) + 856, B(24) + 896))                  # the panel scrolls to its end
+    known |= set(range(B(31) + 716, B(31) + 721))                  # the flash
 # frozen: consecutive frames identical while the picture is not black
 bright = a.mean(axis=(1, 2))
 frozen = [i + 1 for i in range(n - 1) if d[i] < 0.02 and bright[i] > 4]
