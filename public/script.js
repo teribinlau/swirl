@@ -2231,6 +2231,20 @@ class Rhythm {
     }
 }
 
+// What each input was set to last time (its effect in Mix, the input of a multichannel device it
+// listens to, how a MIDI instrument is read), by the device's name, so a rig set up once comes back.
+const SOURCE_PREFS_KEY = 'swirl-sources-v1';
+function sourcePrefs () {
+    try { return JSON.parse(localStorage.getItem(SOURCE_PREFS_KEY)) || {}; } catch (e) { return {}; }
+}
+function saveSourcePref (key, patch) {
+    try {
+        const all = sourcePrefs();
+        all[key] = Object.assign(all[key] || {}, patch);
+        localStorage.setItem(SOURCE_PREFS_KEY, JSON.stringify(all));
+    } catch (e) {}
+}
+
 class AudioAnalyzer {
     constructor () {
         this.ready = false;
@@ -2255,7 +2269,13 @@ class AudioAnalyzer {
 
         // Multi-source mixer state. Each source feeds the analyser through its
         // own GainNode (a fader); all gains sum into mixBus -> analyser.
-        this.sources = [];               // [{ id, kind, label, node, gain, stream, mediaEl, muted, level }]
+        // Sources also carry their own rhythm (`rhythm`: a Rhythm on their own signal, or a NoteRhythm for
+        // MIDI), `effect` (what they play in Mix, 'AUTO' to leave it to Mix) and, for a multichannel
+        // device, `channels` and the `channel` they listen to (0 = all of them).
+        this.sources = [];               // [{ id, kind, label, node, gain, stream, mediaEl, muted, level, rhythm, effect, channels, channel }]
+        this.midi = null;                // MIDIAccess, once asked for
+        this.main = null;                // the rhythm the modes follow: `rhythm`, or it merged with MIDI instruments'
+        this.merged = null;
         this.mixBus = null;              // GainNode summing every source into the analyser
         this._nextSourceId = 1;
         this.currentDeviceId = null;     // last mic device added (for device-picker highlight)
@@ -2315,30 +2335,98 @@ class AudioAnalyzer {
     }
 
     // Wire a new source into the mixer: node -> per-source gain -> mixBus.
-    _registerSource ({ kind, node, label, stream = null, mediaEl = null, toDestination = false }) {
+    _registerSource ({ kind, node, label, stream = null, mediaEl = null, toDestination = false, channels = 1 }) {
         const gain = this.ctx.createGain();
         node.connect(gain);
         gain.connect(this.mixBus);
         // File playback must also reach the speakers; mic / system must NOT
         // (routing those to the output would feed back / echo).
         if (toDestination) gain.connect(this.ctx.destination);
+        // Its own rhythm, after its fader: in Mix a source can drive an effect of its own (see mixPlan).
+        const beat = this.ctx.createAnalyser();
+        beat.fftSize = 2048;
+        beat.smoothingTimeConstant = 0;
+        beat.minDecibels = RHYTHM_MIN_DB;
+        beat.maxDecibels = RHYTHM_MAX_DB;
+        gain.connect(beat);
         const src = {
             id: this._nextSourceId++,
             kind, node, gain, stream, mediaEl, label,
             muted: false, level: 1,
+            beat, beatData: new Uint8Array(beat.frequencyBinCount),
+            rhythm: new Rhythm(this.ctx.sampleRate / beat.fftSize, beat.frequencyBinCount),
+            channels, channel: 0, splitter: null, effect: 'AUTO',
         };
+        // A second source on the same device takes its next input: one interface, several instruments.
+        const twins = this.sources.filter(o => o.label === label && o.channels > 1);
+        const pref = sourcePrefs()[label] || {};
+        const ch = twins.length ? Math.max(...twins.map(o => o.channel)) + 1 : (pref.channel || 0);
         this.sources.push(src);
+        if (channels > 1 && ch > 0 && ch <= channels) this.setSourceChannel(src.id, ch, false);
+        src.effect = this._prefEffect(src);
         this.ready = true;
         if (this.onSourcesChanged) this.onSourcesChanged();
         return src;
     }
 
+    // the name a source's choices are remembered under: its device, and the input it listens to
+    _prefKey (s) { return s.label + (s.channel ? '#' + s.channel : ''); }
+    _prefEffect (s) {
+        const e = (sourcePrefs()[this._prefKey(s)] || {}).effect;
+        return SHOW_RIGS.includes(e) ? e : 'AUTO';
+    }
+
+    // Which input of a multichannel device a source listens to: 0 = all of them (as the device mixes
+    // them), 1..n = one — the way one audio interface carries a drum mic, a piano and a guitar.
+    setSourceChannel (id, ch, remember = true) {
+        const s = this.sources.find(s => s.id === id);
+        if (!s || !s.node || ch < 0 || ch > s.channels) return;
+        try { s.node.disconnect(); } catch (e) {}
+        if (s.splitter) { try { s.splitter.disconnect(); } catch (e) {} s.splitter = null; }
+        if (ch === 0) s.node.connect(s.gain);
+        else {
+            s.splitter = this.ctx.createChannelSplitter(s.channels);
+            s.node.connect(s.splitter);
+            s.splitter.connect(s.gain, ch - 1);
+        }
+        s.channel = ch;
+        s.rhythm.reset();
+        if (remember) {
+            saveSourcePref(s.label, { channel: ch });
+            s.effect = this._prefEffect(s);
+        }
+    }
+
+    // What a source plays in Mix: one of the modes, or 'AUTO'.
+    setSourceEffect (id, effect) {
+        const s = this.sources.find(s => s.id === id);
+        if (!s) return;
+        s.effect = SHOW_RIGS.includes(effect) ? effect : 'AUTO';
+        saveSourcePref(this._prefKey(s), { effect: s.effect });
+    }
+
+    // How a MIDI instrument is read: 'auto' (channel 10 = drums), 'drums' or 'keys'.
+    setSourceMapping (id, mode) {
+        const s = this.sources.find(s => s.id === id);
+        if (!s || s.kind !== 'midi') return;
+        s.rhythm.mode = mode;
+        saveSourcePref(s.label, { mapping: mode });
+    }
+
+    // The rhythm the modes follow: the mixed sound's, with every MIDI instrument's hits merged in.
+    get mainRhythm () { return this.main || this.rhythm; }
+
     removeSource (id) {
         const i = this.sources.findIndex(s => s.id === id);
         if (i === -1) return;
         const s = this.sources[i];
-        try { s.node.disconnect(); } catch (e) {}
-        try { s.gain.disconnect(); } catch (e) {}
+        if (s.kind === 'midi') {
+            for (const input of s.inputs) input.removeEventListener('midimessage', s.onMessage);
+            if (this.midi) this.midi.removeEventListener('statechange', s.onState);
+        }
+        try { s.node && s.node.disconnect(); } catch (e) {}
+        try { s.gain && s.gain.disconnect(); } catch (e) {}
+        try { s.splitter && s.splitter.disconnect(); } catch (e) {}
         if (s.stream) s.stream.getTracks().forEach(t => t.stop());
         if (s.mediaEl) {
             s.mediaEl.pause();
@@ -2351,22 +2439,24 @@ class AudioAnalyzer {
             this.fluxHistory.length = 0;
             if (this.prevSpectrum) this.prevSpectrum.fill(0);
             if (this.rhythm) this.rhythm.reset();
+            this.main = null;
         }
         if (this.onSourcesChanged) this.onSourcesChanged();
     }
 
+    // A MIDI source's fader scales how hard its notes land (its velocity); mute ignores them.
     setSourceLevel (id, level) {
         const s = this.sources.find(s => s.id === id);
         if (!s) return;
         s.level = level;
-        if (!s.muted) s.gain.gain.value = level;
+        if (!s.muted && s.gain) s.gain.gain.value = level;
     }
 
     setSourceMuted (id, muted) {
         const s = this.sources.find(s => s.id === id);
         if (!s) return;
         s.muted = muted;
-        s.gain.gain.value = muted ? 0 : s.level;
+        if (s.gain) s.gain.gain.value = muted ? 0 : s.level;
     }
 
     // A stream track ended on its own (mic unplugged, screen-share stopped).
@@ -2374,7 +2464,9 @@ class AudioAnalyzer {
         this.removeSource(id);
     }
 
-    async addMicrophone (deviceId) {
+    // multichannel: ask for every input of the device (an audio interface), not the mono or stereo mix
+    // a microphone gets; each instrument on it can then be a source of its own (setSourceChannel).
+    async addMicrophone (deviceId, multichannel = false) {
         // Fail fast with a precise reason BEFORE touching getUserMedia, so the
         // UI can tell file:// apart from an in-app webview apart from a real
         // permission denial — instead of a generic "didn't start".
@@ -2390,6 +2482,7 @@ class AudioAnalyzer {
             autoGainControl: false,
         };
         if (deviceId) audioConstraints.deviceId = { exact: deviceId };
+        if (multichannel) audioConstraints.channelCount = { ideal: 8 };
         // getUserMedia FIRST, before any other await — Safari (iOS and macOS)
         // only shows the permission prompt inside a user activation, and
         // awaiting AudioContext setup first can drop out of it.
@@ -2433,7 +2526,8 @@ class AudioAnalyzer {
         const node = this.ctx.createMediaStreamSource(stream);
         // Pick a friendlier label from the device's actual name if available
         const label = track.label ? track.label.toUpperCase().slice(0, 24) : 'MIC';
-        const src = this._registerSource({ kind: 'mic', node, label, stream });
+        const channels = Math.max(1, Math.min(32, (track.getSettings && track.getSettings().channelCount) || 1));
+        const src = this._registerSource({ kind: 'mic', node, label, stream, channels });
         stream.getAudioTracks().forEach(t => {
             t.onended = () => this._onSourceTrackEnded(src.id);
         });
@@ -2464,6 +2558,45 @@ class AudioAnalyzer {
         } finally {
             if (tempStream) tempStream.getTracks().forEach(t => t.stop());
         }
+    }
+
+    // MIDI inputs: electronic drum kits, digital pianos, keyboards. Asks for MIDI access the first time.
+    async listMidiInputs () {
+        if (!window.isSecureContext) throw new Error('INSECURE_CONTEXT');
+        if (!navigator.requestMIDIAccess) throw new Error('NO_MIDI');
+        if (!this.midi) this.midi = await navigator.requestMIDIAccess({ sysex: false });
+        return [...this.midi.inputs.values()].filter(i => i.state !== 'disconnected')
+            .map(i => ({ id: i.id, name: i.name || 'MIDI', manufacturer: i.manufacturer || '' }));
+    }
+
+    // A MIDI instrument as a source ('ALL': every MIDI input at once). It makes no sound here — the
+    // instrument plays through its own speakers — but its notes drive the picture: see NoteRhythm.
+    async addMidi (inputId) {
+        await this.listMidiInputs();
+        const inputs = [...this.midi.inputs.values()].filter(i => i.state !== 'disconnected' && (inputId === 'ALL' || i.id === inputId));
+        if (!inputs.length) throw new Error('NO_MIDI_INPUT');
+        await this._ensureContext();
+        this._initAnalyserOnce();
+        const label = inputId === 'ALL' ? 'MIDI · ALL' : 'MIDI · ' + (inputs[0].name || 'MIDI').toUpperCase().slice(0, 18);
+        const rhythm = new NoteRhythm();
+        const pref = sourcePrefs()[label] || {};
+        if (pref.mapping === 'drums' || pref.mapping === 'keys') rhythm.mode = pref.mapping;
+        const src = { id: this._nextSourceId++, kind: 'midi', label, inputs, rhythm, muted: false, level: 1, channels: 1, channel: 0, effect: 'AUTO' };
+        src.effect = this._prefEffect(src);
+        src.onMessage = e => { if (!src.muted) rhythm.message(e.data, src.level); };
+        for (const input of inputs) {
+            input.addEventListener('midimessage', src.onMessage);
+            if (input.open) input.open().catch(() => {});
+        }
+        // the instrument unplugged: its source goes, like a microphone's
+        src.onState = e => {
+            if (e.port && inputs.includes(e.port) && inputs.every(i => i.state === 'disconnected')) this.removeSource(src.id);
+        };
+        this.midi.addEventListener('statechange', src.onState);
+        this.sources.push(src);
+        this.ready = true;
+        if (this.onSourcesChanged) this.onSourcesChanged();
+        return src;
     }
 
     async addDisplay () {
@@ -2571,7 +2704,208 @@ class AudioAnalyzer {
             this.beatAnalyser.getByteFrequencyData(this.beatData);
             this.rhythm.update(this.beatData, now, AUDIO.ONSET_SENSITIVITY, AUDIO.ONSET_COOLDOWN_MS);
         }
+
+        // Each source's own rhythm (Mix can give each its own effect), and MIDI instruments, which the
+        // analysers cannot hear: their notes go into the bands, the volume and the onset, and their hits
+        // into the rhythm the modes follow.
+        let midi = null;
+        for (const s of this.sources) {
+            if (s.kind === 'midi') {
+                s.rhythm.update(now, AUDIO.ONSET_COOLDOWN_MS);
+                (midi || (midi = [])).push(s.rhythm);
+            } else if (s.beat) {
+                s.beat.getByteFrequencyData(s.beatData);
+                s.rhythm.update(s.beatData, now, AUDIO.ONSET_SENSITIVITY, AUDIO.ONSET_COOLDOWN_MS);
+            }
+        }
+        if (midi) {
+            for (const N of midi) {
+                for (let i = 0; i < NUM_BANDS; i++) {
+                    this.bands[i] = Math.max(this.bands[i], N.bands[i]);
+                    this.smoothedBands[i] = Math.max(this.smoothedBands[i], N.bands[i]);
+                }
+                this.volume = Math.max(this.volume, N.volume);
+                this.smoothedVolume = Math.max(this.smoothedVolume, N.volume);
+                if (N.onset && now - this.lastOnsetTime > AUDIO.ONSET_COOLDOWN_MS) { this.onset = true; this.lastOnsetTime = now; }
+            }
+            const heard = this.sources.some(s => s.kind !== 'midi') ? [this.rhythm, ...midi] : midi;
+            this.main = mergeRhythms(this.merged || (this.merged = {}), heard);
+        } else this.main = this.rhythm;
     }
+}
+
+// ============================================================
+// NOTES — a MIDI instrument, heard the way Rhythm hears sound.
+//
+// An electronic drum kit, a digital piano or a keyboard says exactly which
+// note it played and how hard, with no microphone in between. NoteRhythm turns
+// those notes into the events Rhythm reports — low / mid / high hits, snare,
+// drop, envelopes and levels — so every mode plays a MIDI instrument the way it
+// plays sound, only on the dot:
+//   drums (MIDI channel 10, or a source set to drums): kick -> low; snare, side
+//   stick, clap -> mid + snare; toms -> mid; hi-hats, cymbals, percussion -> high
+//   anything else, by pitch: below C3 -> low (bass notes), C3-B4 -> mid,
+//   C5 and up -> high
+// Velocity is the strength of a hit (127 = an accent). Held notes and the
+// sustain pedal keep a range's level up. It also reports the six display bands,
+// a volume and an onset, so the modes that follow those (Anchors, Lissajous…)
+// move with it too.
+// ============================================================
+const DRUM_NOTES = {};
+for (const n of [35, 36]) DRUM_NOTES[n] = 'kick';
+for (const n of [37, 38, 39, 40]) DRUM_NOTES[n] = 'snare';
+for (const n of [41, 43, 45, 47, 48, 50]) DRUM_NOTES[n] = 'tom';
+for (const n of [22, 26, 42, 44, 46]) DRUM_NOTES[n] = 'hat';          // 22, 26: the hi-hat edge on Roland kits
+for (const n of [49, 51, 52, 53, 55, 57, 59]) DRUM_NOTES[n] = 'cymbal';
+const DRUM_BAND = { kick: 0, tom: 1, snare: 2, hat: 5, cymbal: 4 };
+
+class NoteRhythm {
+    constructor () {
+        this.ranges = RHYTHM_RANGES.map(r => ({ name: r.name, cool: r.cool, release: r.release }));
+        [this.low, this.mid, this.high, this.bass] = this.ranges;
+        this.mode = 'auto';             // 'auto' (channel 10 = drums), 'drums' or 'keys'
+        this.bands = new Array(NUM_BANDS).fill(0);
+        this.reset();
+    }
+
+    reset () {
+        for (const r of this.ranges) {
+            r.last = -1e9; r.struck = false; r.hit = 0; r.strength = 0; r.env = 0; r.level = 0;
+            r.held = new Map();         // note -> velocity of the notes held down in this range
+        }
+        this.queue = [];
+        this.pedal = false; this.sustained = new Set();
+        this.t = -1; this.dt = 1 / 60;
+        this.loudness = 0;
+        this.snare = 0; this.snareEnv = 0;
+        this.beat = 0; this.quiet = 1e9; this.drop = false;
+        this.kickGap = 0; this.kickEvery = 0.5; this.kickJitter = 1; this.solid = -1e9;
+        this.bands.fill(0); this.volume = 0; this.onset = false;
+        this.drumsSeen = false;         // whether this instrument has played a drum note yet
+    }
+
+    // a raw MIDI message from the instrument. scale: the source's fader (1 = as played)
+    message (data, scale = 1) {
+        if (!data || data.length < 2) return;
+        const type = data[0] & 0xF0, ch = data[0] & 0x0F, note = data[1], vel = data.length > 2 ? data[2] : 0;
+        if (type === 0x90 && vel > 0) {
+            const drums = this.mode === 'drums' || (this.mode === 'auto' && ch === 9);
+            this.queue.push({ note, v: Math.min(127, vel * scale) / 127, drums });
+        } else if (type === 0x80 || (type === 0x90 && vel === 0)) {
+            for (const r of this.ranges) if (r.held.has(note)) {
+                if (this.pedal) this.sustained.add(note); else r.held.delete(note);
+            }
+        } else if (type === 0xB0 && note === 64) {             // sustain pedal
+            this.pedal = vel >= 64;
+            if (!this.pedal) {
+                for (const n of this.sustained) for (const r of this.ranges) r.held.delete(n);
+                this.sustained.clear();
+            }
+        } else if (type === 0xB0 && (note === 120 || note === 123)) {   // all sound / all notes off
+            for (const r of this.ranges) r.held.clear();
+            this.sustained.clear();
+        }
+    }
+
+    // now: ms. cooldownMs: the onset knob, shared with Rhythm so both hear the same density of hits.
+    update (now, cooldownMs) {
+        const dt = this.t < 0 ? 1 / 60 : Math.min(0.1, Math.max(1 / 240, (now - this.t) / 1000));
+        this.t = now; this.dt = dt;
+        for (const r of this.ranges) { r.struck = false; r.hit = 0; r.env *= Math.exp(-dt / r.release); }
+        this.snareEnv *= Math.exp(-dt / 0.16);
+        this.snare = 0; this.drop = false; this.onset = false;
+        this.kickGap += dt; this.quiet += dt;
+        for (let i = 0; i < NUM_BANDS; i++) this.bands[i] *= Math.exp(-dt / 0.25);
+
+        const ATTACK = 70;
+        const strike = (r, size) => {
+            if (now - r.last > cooldownMs * r.cool) { r.last = now; r.struck = true; r.strength = r.hit = size; }
+            else if (now - r.last <= ATTACK && size > r.strength) { r.hit = size - r.strength; r.strength = size; }
+            if (r.strength > r.env && now - r.last <= ATTACK) r.env = r.strength;
+        };
+        let loudest = 0;
+        for (const { note, v, drums } of this.queue) {
+            const size = 0.3 + v;                               // 0.3 a ghost note .. 1.3 an accent
+            let r, band;
+            if (drums) {
+                this.drumsSeen = true;
+                const kind = DRUM_NOTES[note] || (note < 35 ? 'kick' : 'hat');
+                r = kind === 'kick' ? this.low : kind === 'snare' || kind === 'tom' ? this.mid : this.high;
+                strike(r, size);
+                if (kind === 'snare') { this.snare = Math.max(this.snare, size); this.snareEnv = Math.max(this.snareEnv, size); }
+                band = DRUM_BAND[kind];
+            } else {
+                r = note < 48 ? this.low : note < 72 ? this.mid : this.high;
+                strike(r, size);
+                r.held.set(note, v);
+                band = Math.max(0, Math.min(NUM_BANDS - 1, Math.floor((note - 24) / 12)));
+            }
+            if (r === this.low && r.struck) { this.beat++; this.quiet = 0; }
+            this.bands[band] = Math.max(this.bands[band], 0.35 + 0.65 * v);
+            loudest = Math.max(loudest, v);
+            this.onset = true;
+        }
+        this.queue.length = 0;
+
+        // a solid kick, and the drop: as in Rhythm
+        const low = this.low;
+        if (low.strength >= 0.85 && this.solid !== low.last) {
+            this.solid = low.last;
+            const steady = this.kickJitter < 0.15;
+            this.drop = this.kickGap >= (steady ? Math.max(0.6, 1.8 * this.kickEvery) : Math.max(1.0, 2.5 * this.kickEvery));
+            if (this.kickGap < 2) {
+                this.kickJitter += (Math.abs(this.kickGap - this.kickEvery) / this.kickEvery - this.kickJitter) * 0.25;
+                this.kickEvery += (this.kickGap - this.kickEvery) * 0.25;
+            }
+            this.kickGap = 0;
+        }
+        // levels: held notes keep a range up, a hit lifts it for its release
+        for (const r of this.ranges) {
+            let held = 0;
+            for (const v of r.held.values()) held = Math.max(held, v);
+            const target = Math.max(held ? 0.55 + 0.45 * held : 0, Math.min(1, r.env));
+            r.level = target > r.level ? target : r.level + (target - r.level) * (1 - Math.exp(-dt / r.release));
+            if (held) {
+                for (const [n, v] of r.held) {
+                    const b = Math.max(0, Math.min(NUM_BANDS - 1, Math.floor((n - 24) / 12)));
+                    this.bands[b] = Math.max(this.bands[b], 0.3 + 0.4 * v);
+                }
+            }
+        }
+        // loudness: up while it plays, easing off over a couple of seconds after the last note
+        const playing = Math.max(this.low.level, this.mid.level, this.high.level);
+        const target = loudest ? 0.55 + 0.45 * loudest : 0;
+        this.loudness = Math.max(target, playing * 0.9, this.loudness * Math.exp(-dt / 1.5));
+        this.volume = 0.3 * Math.max(...this.bands);
+    }
+}
+
+// The rhythm the modes follow when MIDI instruments play: the mixed sound's and every instrument's
+// hits as one. Written into `out`, a plain object reused every frame.
+function mergeRhythms (out, list) {
+    for (const k of ['low', 'mid', 'high', 'bass']) {
+        const o = out[k] || (out[k] = { name: k });
+        let struck = false, hit = 0, env = 0, level = 0, last = -1e9, strength = 0, struckStrength = 0;
+        for (const R of list) {
+            const r = R[k];
+            if (r.struck) { struck = true; struckStrength = Math.max(struckStrength, r.strength); }
+            hit += r.hit; env = Math.max(env, r.env); level = Math.max(level, r.level);
+            if (r.last > last) { last = r.last; strength = r.strength; }
+        }
+        o.struck = struck; o.hit = hit; o.env = env; o.level = level; o.last = last;
+        o.strength = struck ? struckStrength : strength;
+    }
+    let lead = list[0];
+    for (const R of list) if (R.low.last > lead.low.last) lead = R;
+    out.snare = Math.max(...list.map(R => R.snare));
+    out.snareEnv = Math.max(...list.map(R => R.snareEnv));
+    out.drop = list.some(R => R.drop);
+    out.quiet = Math.min(...list.map(R => R.quiet));
+    out.loudness = Math.max(...list.map(R => R.loudness));
+    out.dt = list[0].dt;
+    out.beat = list.reduce((n, R) => n + R.beat, 0);
+    out.kickEvery = lead.kickEvery; out.kickJitter = lead.kickJitter;
+    return out;
 }
 
 // ============================================================
@@ -3216,11 +3550,15 @@ function newLayer (name) {
 
 // One rig played as a layer of another: with its own memory and in its own mode's colours, its
 // dye scaled by `gain` (several layers share one picture). `onKick`: it starts on the kick being
-// counted right now, and gets that kick. Returns the curl it asked for.
-function playLayer (c, layer, onKick, gain = 1) {
+// counted right now, and gets that kick. `follow`: the rhythm of the source it plays, when it has
+// one of its own (MIX with instruments); otherwise it hears what the whole rig hears.
+// Returns the curl it asked for.
+function playLayer (c, layer, onKick, gain = 1, follow = null) {
     const S = c.S, R = c.R, g = c.gain, palette = { ...PALETTE };
-    c.S = layer.S; c.gain = g * gain;
-    if (onKick) c.R = retrigger(R);
+    const kept = follow ? { dt: c.dt, step: c.step, F: c.F, punch: c.punch, duck: c.duck, seen: c.seen } : null;
+    if (follow) rigFollow(c, follow);
+    c.S = layer.S; c.gain = (follow ? c.gain : g) * gain;
+    if (onKick) c.R = retrigger(c.R);
     if (layer.palette) Object.assign(PALETTE, layer.palette);
     rigCurl = 0;
     RIGS[layer.name].frame(c);
@@ -3228,36 +3566,66 @@ function playLayer (c, layer, onKick, gain = 1) {
     runStrokes(c);
     runSweeps(c);
     Object.assign(PALETTE, palette);
+    if (kept) Object.assign(c, kept);
     c.S = S; c.R = R; c.gain = g;
     return rigCurl;
 }
 
+// MIX with instruments. Once any source has been given an effect of its own (in the Sources panel),
+// every source that is playing gets a layer: its chosen effect, or for one left on AUTO the first of a
+// few that suit it and are not taken yet — and each layer follows only its own source. Null while no
+// source has an effect: MIX then picks its own, as before.
+function mixPlan () {
+    const a = window.__audio;
+    if (!a || !a.sources.some(s => s.effect && s.effect !== 'AUTO')) return null;
+    const live = a.sources.filter(s => !s.muted && s.rhythm);
+    const used = live.map(s => s.effect).filter(e => e && e !== 'AUTO');
+    return live.map(s => {
+        let name = s.effect;
+        if (!name || name === 'AUTO') {
+            const suits = s.kind === 'midi' ? (s.rhythm.drumsSeen ? ['PULSE', 'SMOKE', 'BLINK'] : ['KALEIDO', 'INK', 'AQUA'])
+                                            : ['COMET', 'AQUA', 'VORTEX', 'INK', 'SMOKE', 'BLINK', 'KALEIDO', 'PULSE'];
+            name = suits.find(n => !used.includes(n)) || suits[0];
+            used.push(name);
+        }
+        return { id: s.id, name, R: s.rhythm };
+    });
+}
+
+
+// The parts of a rig's context that follow its music: how hard it pushes, how bright and how
+// visible it is. A layer of MIX that follows a source of its own gets them from that source.
+function rigFollow (c, R) {
+    const loud = R.loudness;
+    c.R = R;
+    c.dt = R.dt; c.step = R.dt * 60;             // step: 1 at 60 fps, so per-frame amounts hold at any frame rate
+    c.F = AUDIO.SPLAT_FORCE * (0.5 + 0.42 * loud * AUDIO.VOLUME_GAIN);
+    c.gain = AUDIO.COLOR_GAIN / (1 + loud * AUDIO.VOLUME_COMPRESS);
+    c.punch = AUDIO.ONSET_BURST_BASE / 3 * (1 + (loud - 0.5) * AUDIO.ONSET_BURST_GAIN / 15);
+    // the bed makes room for the kick and swells back after it
+    c.duck = 1 - 0.85 * Math.min(1, R.low.env);
+    // how much of the scene shows: nothing in silence, all of it once the music is up
+    c.seen = Math.min(1, c.level(loud) * 1.6);
+}
 
 function runRig (audio) {
-    const name = currentTrajectory, rig = RIGS[name], R = rigRetrigger ? retrigger(audio.rhythm) : audio.rhythm;
+    const name = currentTrajectory, rig = RIGS[name], R = rigRetrigger ? retrigger(audio.mainRhythm) : audio.mainRhythm;
     rigRetrigger = false;
     if (!rigState || rigState.name !== name) rigState = Object.assign({ name, jets: [], strokes: [], sweeps: [] }, rig.init());
-    const gate = AUDIO.BAND_THRESHOLD, loud = R.loudness;
+    const gate = AUDIO.BAND_THRESHOLD;
     const c = {
-        R, S: rigState,
-        dt: R.dt, step: R.dt * 60,              // step: 1 at 60 fps, so per-frame amounts hold at any frame rate
+        S: rigState,
         t: performance.now() * 0.001,
-        F: AUDIO.SPLAT_FORCE * (0.5 + 0.42 * loud * AUDIO.VOLUME_GAIN),
-        gain: AUDIO.COLOR_GAIN / (1 + loud * AUDIO.VOLUME_COMPRESS),
-        punch: AUDIO.ONSET_BURST_BASE / 3 * (1 + (loud - 0.5) * AUDIO.ONSET_BURST_GAIN / 15),
         r: config.SPLAT_RADIUS,
         aspect: canvas.width / canvas.height,
         // a sustained level, gated and shaped by the panel
         level: x => Math.pow(Math.max(0, (x - gate) / (1 - gate)), AUDIO.ENERGY_CURVE),
-        // the bed makes room for the kick and swells back after it
-        duck: 1 - 0.85 * Math.min(1, R.low.env),
     };
-    // how much of the scene shows: nothing in silence, all of it once the music is up
-    c.seen = Math.min(1, c.level(loud) * 1.6);
+    rigFollow(c, R);
     // With no beat to follow, a slow pulse of its own: the weight of a soft beat on the frame it
     // falls, about every `period` seconds, and 0 on every other frame.
     c.own = period => {
-        if (R.quiet < 1.5 || c.seen < 0.05) return 0;
+        if (c.R.quiet < 1.5 || c.seen < 0.05) return 0;
         if ((c.S.own -= c.dt) > 0) return 0;
         c.S.own = period * (0.85 + 0.3 * Math.random());
         return 0.35 + 0.3 * c.seen;
@@ -3811,8 +4179,23 @@ const RIGS = {
     // Every four bars, or on a drop, the one that has played longest leaves and another of
     // its kind comes in.
     MIX: {
-        init: () => ({ layers: [], since: 0, kicks: 0, solid: null }),
+        init: () => ({ layers: [], since: 0, kicks: 0, solid: null, bound: null }),
         frame (c) {
+            // instruments, each with an effect of its own (see mixPlan): a layer per source, kept while
+            // its effect stays the same, played with that source's rhythm
+            const plan = mixPlan();
+            if (plan) {
+                const S = c.S, bound = {};
+                for (const p of plan) {
+                    const L = S.bound && S.bound[p.id];
+                    bound[p.id] = L && L.name === p.name ? L : newLayer(p.name);
+                }
+                S.bound = bound;
+                let curl = 0;
+                for (const p of plan) curl = Math.max(curl, playLayer(c, bound[p.id], false, 1 / Math.sqrt(plan.length), p.R));
+                rigCurl = curl;
+                return;
+            }
             const { R, S } = c, kick = solidKick(S, R);
             S.since += c.dt;
             if (kick) S.kicks++;
@@ -3920,7 +4303,7 @@ function autoplayTick () {
     const now = performance.now();
     AUTOPLAY.since += Math.min(0.1, (now - AUTOPLAY.last) / 1000);
     AUTOPLAY.last = now;
-    const a = window.__audio, R = a && a.ready && a.rhythm, kick = !!R && solidKick(AUTOPLAY, R);
+    const a = window.__audio, R = a && a.ready && a.mainRhythm, kick = !!R && solidKick(AUTOPLAY, R);
     if (kick) AUTOPLAY.kicks++;
     if ((kick && AUTOPLAY.kicks % 16 === 0 && AUTOPLAY.since >= 6) || (R && R.drop && AUTOPLAY.since >= 3) || AUTOPLAY.since >= 16) {
         autoplayScene();
@@ -4197,6 +4580,27 @@ const STRINGS = {
         'Audio file': '音频文件',
         'MP3, WAV, OGG — plays on loop': 'MP3, WAV, OGG — 循环播放',
         'Choose audio input': '选择音频输入',
+        'Choose MIDI input': '选择 MIDI 输入',
+        'All MIDI inputs': '全部 MIDI 输入',
+        'No MIDI inputs found.': '没有找到 MIDI 输入。',
+        'Audio interface / instrument': '声卡 / 乐器',
+        'Pick the device, then the input each instrument is on': '选择声卡，再为每件乐器选它接的那一路输入',
+        'MIDI instrument': 'MIDI 乐器',
+        'Electronic drums, digital piano, keyboard': '电子鼓、数码钢琴、MIDI 键盘',
+        'No MIDI in this browser — use Chrome or Edge on a computer': '此浏览器不支持 MIDI —— 请用电脑上的 Chrome 或 Edge',
+        '+ Interface': '+ 声卡',
+        '+ MIDI': '+ MIDI',
+        'Input': '输入',
+        'All': '全部',
+        'Read as': '识别为',
+        'Drums': '鼓组',
+        'Keys': '键盘',
+        'In Mix': '混合中的效果',
+        'Auto': '自动',
+        'In Mix, each source can play an effect of its own.': '在「混合」里，每路音源可以各自驱动一种效果。',
+        'This browser has no MIDI. Use Chrome or Edge on a computer — Safari doesn’t support it.': '这个浏览器不支持 MIDI。请用电脑上的 Chrome 或 Edge（Safari 不支持）。',
+        'No MIDI instrument found. Connect it by USB (or through a MIDI interface), switch it on and try again.': '没有找到 MIDI 乐器。用 USB（或 MIDI 接口）连好、打开电源后再试。',
+        'MIDI access was blocked. Click the 🔒 icon in the address bar, allow MIDI devices, then try again.': 'MIDI 访问被拦截了。点地址栏的 🔒，允许 MIDI 设备后再试。',
         '[← ] Back': '[← ] 返回',
         'device.foot': '看不到您的应用?安装虚拟音频线<br>(Windows 使用 <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener">VB-Cable</a>,macOS 使用 <a href="https://github.com/ExistentialAudio/BlackHole" target="_blank" rel="noopener">BlackHole</a>)然后将应用路由到它。',
 
@@ -4417,8 +4821,8 @@ const STRINGS = {
         'Extra Gaussian blur layered on top of the displaced canvas. 0 = sharp glass, 2+ = thick frosted look. Mostly used by MOLTEN; great companion to all glass modes.':
             '叠加在位移后画面之上的额外高斯模糊。0 = 锐利玻璃,2+ = 厚磨砂感。主要用于熔融效果,也适合所有玻璃模式。',
 
-        'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = raindrops that land on the beat. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare.':
-            '喷溅遵循的路径。随机 = 每两小节在节拍上换一种效果。混合 = 两三种效果同时出现,每四小节换掉其中一种。锚点 = 固定锚点。利萨如 = 编织闭合曲线。轨道 = 同心环。正弦波 = 水平轨道。烟雾 = 鼓点点燃的烟柱。墨色 = 踩着节拍写下的笔触。彩虹 = 每个底鼓升起一道彩虹,军鼓点亮一束棱镜光。水母 = 随底鼓游动的水母。涟漪 = 落在节拍上的雨滴。漩涡 = 每个底鼓卷入一条新旋臂的星系。万花筒 = 随节拍一圈圈画出的曼陀罗。流星 = 流星雨,每个底鼓一颗流星。脉冲 = 底鼓向外推出圆环,军鼓向内收拢。',
+        'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = raindrops that land on the beat. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare.':
+            '喷溅遵循的路径。随机 = 每两小节在节拍上换一种效果。混合 = 两三种效果同时出现,每四小节换掉其中一种；有多路音源时，可在「音源」里给每一路指定自己的效果。锚点 = 固定锚点。利萨如 = 编织闭合曲线。轨道 = 同心环。正弦波 = 水平轨道。烟雾 = 鼓点点燃的烟柱。墨色 = 踩着节拍写下的笔触。彩虹 = 每个底鼓升起一道彩虹,军鼓点亮一束棱镜光。水母 = 随底鼓游动的水母。涟漪 = 落在节拍上的雨滴。漩涡 = 每个底鼓卷入一条新旋臂的星系。万花筒 = 随节拍一圈圈画出的曼陀罗。流星 = 流星雨,每个底鼓一颗流星。脉冲 = 底鼓向外推出圆环,军鼓向内收拢。',
         'Frequency bands quieter than this are ignored. Raise to filter background noise (room hum, faint mic pickup).':
             '低于此阈值的频段会被忽略。调高以过滤背景噪声(房间嗡嗡声、微弱的麦克风拾音)。',
         'How hard each frame pushes the fluid. Higher = more violent motion. The main "intensity" knob.':
@@ -4633,7 +5037,7 @@ const PANEL_SCHEMA = [
         items: [
             { type: 'select', label: 'Trajectory',
               options: ['RANDOM', 'MIX', 'ANCHORS', 'LISSAJOUS', 'ORBIT', 'SINE_WAVE', 'SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE'],
-              tip: 'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = raindrops that land on the beat. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare.',
+              tip: 'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = raindrops that land on the beat. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare.',
               get: () => currentTrajectory, set: v => currentTrajectory = v },
             { type: 'range', label: 'Band threshold', min: 0,    max: 0.3,  step: 0.005,
               tip: 'Frequency bands quieter than this are ignored. Raise to filter background noise (room hum, faint mic pickup).',
@@ -5139,14 +5543,76 @@ window.addEventListener('DOMContentLoaded', () => {
         hintEl.textContent = t(key);
     }
 
+    const midiBtn = document.querySelector('.src-btn[data-source="midi"]');
+    if (midiBtn && !navigator.requestMIDIAccess) {
+        midiBtn.disabled = true;
+        midiBtn.dataset.permaDisabled = '1';
+        const hintEl = midiBtn.querySelector('.src-hint');
+        hintEl.dataset.i18n = 'No MIDI in this browser — use Chrome or Edge on a computer';
+        hintEl.textContent = t(hintEl.dataset.i18n);
+    }
+
     function setHint (msg, isError) {
         overlayHint.textContent = msg || '';
         overlayHint.classList.toggle('error', !!isError);
     }
 
+    const pickerTitle = devicePicker.querySelector('.device-picker-title');
+    const pickerFoot = devicePicker.querySelector('.device-picker-foot');
+
     function showSourceButtons () {
         sourceButtonsEl.hidden = false;
         devicePicker.hidden = true;
+    }
+
+    // the picker lists audio inputs (an interface, opened with all its inputs) or MIDI inputs
+    function setPickerKind (kind) {
+        const key = kind === 'midi' ? 'Choose MIDI input' : 'Choose audio input';
+        pickerTitle.dataset.i18n = key;
+        pickerTitle.textContent = t(key);
+        pickerFoot.hidden = kind === 'midi';
+    }
+
+    async function showMidiPickerView () {
+        sourceButtonsEl.hidden = true;
+        devicePicker.hidden = false;
+        setPickerKind('midi');
+        deviceList.innerHTML = '<div class="device-item" style="cursor:default; opacity:0.5">' + t('Loading devices…') + '</div>';
+        setHint('');
+        try {
+            const inputs = await getAnalyzer().listMidiInputs();
+            deviceList.innerHTML = '';
+            if (inputs.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'device-item';
+                empty.style.cursor = 'default';
+                empty.style.opacity = '0.5';
+                empty.textContent = t('No MIDI inputs found.');
+                deviceList.appendChild(empty);
+                return;
+            }
+            const items = inputs.length > 1 ? [...inputs, { id: 'ALL', name: t('All MIDI inputs') }] : inputs;
+            for (const d of items) {
+                const btn = document.createElement('button');
+                btn.className = 'device-item';
+                btn.textContent = d.manufacturer && !d.name.includes(d.manufacturer) ? `${d.name} · ${d.manufacturer}` : d.name;
+                btn.addEventListener('click', () => pickSource('midi', null, d.id));
+                deviceList.appendChild(btn);
+            }
+        } catch (err) {
+            console.error('MIDI error:', err);
+            deviceList.innerHTML = '';
+            setHint(midiErrorText(err), true);
+        }
+    }
+
+    function midiErrorText (err) {
+        const msg = err && err.message, name = err && err.name;
+        if (msg === 'NO_MIDI') return t('This browser has no MIDI. Use Chrome or Edge on a computer — Safari doesn’t support it.');
+        if (msg === 'NO_MIDI_INPUT') return t('No MIDI instrument found. Connect it by USB (or through a MIDI interface), switch it on and try again.');
+        if (msg === 'INSECURE_CONTEXT') return t('Microphone needs HTTPS or localhost. This page is on neither, so the browser blocks it. Open the HTTPS link or run a local server.');
+        if (name === 'NotAllowedError' || name === 'SecurityError') return t('MIDI access was blocked. Click the 🔒 icon in the address bar, allow MIDI devices, then try again.');
+        return t('Failed to start source. See console for details.');
     }
 
     function showOverlay () {
@@ -5159,6 +5625,7 @@ window.addEventListener('DOMContentLoaded', () => {
     async function showDevicePickerView () {
         sourceButtonsEl.hidden = true;
         devicePicker.hidden = false;
+        setPickerKind('audio');
         deviceList.innerHTML = '<div class="device-item" style="cursor:default; opacity:0.5">' + t('Loading devices…') + '</div>';
         setHint('');
         const audio = getAnalyzer();
@@ -5192,7 +5659,7 @@ window.addEventListener('DOMContentLoaded', () => {
             btn.className = 'device-item';
             if (d.deviceId === activeId) btn.classList.add('active');
             btn.textContent = d.label;
-            btn.addEventListener('click', () => pickSource('mic', null, d.deviceId));
+            btn.addEventListener('click', () => pickSource('interface', null, d.deviceId));
             deviceList.appendChild(btn);
         });
     }
@@ -5243,6 +5710,8 @@ window.addEventListener('DOMContentLoaded', () => {
             if (disabled) b.disabled = true;
             b.addEventListener('click', () => {
                 if (kind === 'file') fileInput.click();
+                else if (kind === 'interface') window.__showDevicePicker();
+                else if (kind === 'midi') window.__showMidiPicker();
                 else pickSource(kind);
             });
             return b;
@@ -5252,6 +5721,12 @@ window.addEventListener('DOMContentLoaded', () => {
         add.appendChild(mkAdd(t('+ System'), 'display', noDisplay));
         add.appendChild(mkAdd(t('+ File'), 'file', false));
         sec.appendChild(add);
+        // instruments: one input of an audio interface (a drum mic, a guitar…), a MIDI instrument
+        const add2 = document.createElement('div');
+        add2.className = 'mixer-add';
+        add2.appendChild(mkAdd(t('+ Interface'), 'interface', false));
+        add2.appendChild(mkAdd(t('+ MIDI'), 'midi', !navigator.requestMIDIAccess));
+        sec.appendChild(add2);
 
         if (sources.length === 0) {
             const empty = document.createElement('div');
@@ -5310,9 +5785,50 @@ window.addEventListener('DOMContentLoaded', () => {
             ctrl.appendChild(mute);
             ctrl.appendChild(rm);
             row.appendChild(ctrl);
+
+            // which input of the device it listens to, how a MIDI instrument is read, what it plays in Mix
+            const opts = document.createElement('div');
+            opts.className = 'mixer-opts';
+            const mkSel = (caption, options, value, onChange) => {
+                const wrap = document.createElement('label');
+                wrap.className = 'mixer-opt';
+                const cap = document.createElement('span');
+                cap.textContent = t(caption);
+                const sel = document.createElement('select');
+                for (const [v, text] of options) {
+                    const o = document.createElement('option');
+                    o.value = v; o.textContent = text;
+                    sel.appendChild(o);
+                }
+                sel.value = value;
+                sel.addEventListener('change', () => onChange(sel.value));
+                wrap.appendChild(cap);
+                wrap.appendChild(sel);
+                opts.appendChild(wrap);
+            };
+            if (s.channels > 1) {
+                const inputs = [['0', t('All')]];
+                for (let i = 1; i <= s.channels; i++) inputs.push([String(i), String(i)]);
+                mkSel('Input', inputs, String(s.channel), v => { audio.setSourceChannel(s.id, +v); renderMixer(); });
+            }
+            if (s.kind === 'midi') {
+                mkSel('Read as', [['auto', t('Auto')], ['drums', t('Drums')], ['keys', t('Keys')]], s.rhythm.mode, v => audio.setSourceMapping(s.id, v));
+            }
+            mkSel('In Mix', [['AUTO', t('Auto')], ...SHOW_RIGS.map(m => [m, t(MODE_LABELS[m])])], s.effect || 'AUTO', v => {
+                audio.setSourceEffect(s.id, v);
+                // the choice shows at once: Mix comes on, taken back from autoplay
+                if (v !== 'AUTO' && currentTrajectory !== 'MIX') { setAutoplay(false); applyPreset('MIX'); refreshPanel(); }
+            });
+            row.appendChild(opts);
             sec.appendChild(row);
         });
+        const note = document.createElement('div');
+        note.className = 'mixer-note';
+        note.textContent = t('In Mix, each source can play an effect of its own.');
+        sec.appendChild(note);
     }
+    // the modes' names, as their tabs show them
+    const MODE_LABELS = { SMOKE: 'Smoke', INK: 'Ink', RAINBOW: 'Rainbow', AQUA: 'Aqua', BLINK: 'Blink', VORTEX: 'Vortex', KALEIDO: 'Kaleido', COMET: 'Comet', PULSE: 'Pulse' };
     window.__renderMixer = renderMixer;
 
     // Lazy singleton — created on first source selection, reused across switches
@@ -5347,6 +5863,13 @@ window.addEventListener('DOMContentLoaded', () => {
         try {
             if (kind === 'mic') {
                 await audio.addMicrophone(deviceId);
+            } else if (kind === 'interface') {
+                const src = await audio.addMicrophone(deviceId, true);
+                // several inputs: open Sources, where each instrument's input is picked
+                const panel = document.getElementById('panel');
+                if (src.channels > 1 && panel && !panel.classList.contains('open')) document.getElementById('panel-toggle').click();
+            } else if (kind === 'midi') {
+                await audio.addMidi(deviceId);
             } else if (kind === 'display') {
                 await audio.addDisplay();
             } else if (kind === 'file') {
@@ -5368,7 +5891,9 @@ window.addEventListener('DOMContentLoaded', () => {
             // shared across mic / system / file, so e.g. a cancelled screen
             // share must not show microphone-permission wording.
             let text;
-            if (msg === 'INSECURE_CONTEXT') {
+            if (kind === 'midi') {
+                text = midiErrorText(err);
+            } else if (msg === 'INSECURE_CONTEXT') {
                 text = t('Microphone needs HTTPS or localhost. This page is on neither, so the browser blocks it. Open the HTTPS link or run a local server.');
             } else if (msg === 'NO_MEDIA_DEVICES') {
                 text = t('This browser blocks microphone access. If you opened the link inside an app (WeChat, etc.), tap ⋯ and "Open in browser" — use Chrome, Edge or Safari.');
@@ -5449,6 +5974,10 @@ window.addEventListener('DOMContentLoaded', () => {
                 // Temporarily skip device picker — go straight to default mic.
                 // To re-enable: call `showDevicePickerView()` instead.
                 pickSource('mic');
+            } else if (kind === 'interface') {
+                showDevicePickerView();
+            } else if (kind === 'midi') {
+                showMidiPickerView();
             } else {
                 pickSource(kind);
             }
@@ -5467,6 +5996,10 @@ window.addEventListener('DOMContentLoaded', () => {
     window.__showDevicePicker = () => {
         overlay.classList.remove('hidden');
         showDevicePickerView();
+    };
+    window.__showMidiPicker = () => {
+        overlay.classList.remove('hidden');
+        showMidiPickerView();
     };
 
     document.querySelectorAll('.modes button').forEach(btn => {

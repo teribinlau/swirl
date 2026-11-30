@@ -809,6 +809,44 @@
         }
         .mixer-remove:hover { border-color: var(--danger); color: var(--danger); }
 
+        /* Second add row (instruments) sits close under the first */
+        #mixer-section .mixer-add + .mixer-add { margin-top: calc(var(--xs) - var(--lg)); }
+        /* Per source: the input of a multichannel device, how MIDI is read, its effect in Mix */
+        .mixer-opts {
+            display: flex;
+            gap: var(--sm);
+            margin-top: var(--sm);
+        }
+        .mixer-opt {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .mixer-opt span {
+            color: var(--mute);
+            font: 400 11px var(--font-mono);
+        }
+        .mixer-opt select {
+            width: 100%;
+            background: var(--surface-soft);
+            color: var(--ink);
+            border: 1px solid var(--hairline);
+            padding: 4px 6px;
+            font: 400 12px var(--font-mono);
+            border-radius: var(--r-sm);
+            outline: none;
+            cursor: pointer;
+        }
+        .mixer-opt select:focus { background: var(--canvas); border-color: var(--ink); }
+        .mixer-opt select option { background: var(--canvas); color: var(--ink); }
+        .mixer-note {
+            margin-top: var(--md);
+            color: var(--mute);
+            font: 400 11px var(--font-mono);
+        }
+
         /* ============================================================
            TOOLTIP — cream card, hairline border, ink mono text
            ============================================================ */
@@ -914,6 +952,7 @@
         }
         .src-btn:last-child { border-bottom: none; }
         .src-btn[hidden] { display: none; }
+        .source-buttons[hidden] { display: none; }   /* the device / MIDI picker takes their place */
         .src-btn:disabled { opacity: 0.4; cursor: not-allowed; }
         .src-btn:not(:disabled):hover .src-name { color: var(--ink-deep); }
 
@@ -1159,6 +1198,7 @@
             .mixer-mute, .mixer-remove { width: 30px; height: 30px; }
             .ctrl-button { padding: 12px 16px; font-size: 14px; line-height: 1.4; }
             .mixer-add-btn { padding: 10px 4px; font-size: 12px; }
+            .mixer-opt select { padding: 8px 6px; font-size: 14px; }
             .ctrl select { padding: 8px 10px; font-size: 14px; }
 
             /* Source overlay (the iOS landing screen) */
@@ -1284,6 +1324,14 @@
                 <span class="src-name" data-i18n="Microphone">Microphone</span>
                 <span class="src-hint" data-i18n="Use the default system microphone">Use the default system microphone</span>
             </button>
+            <button class="src-btn" data-source="interface">
+                <span class="src-name" data-i18n="Audio interface / instrument">Audio interface / instrument</span>
+                <span class="src-hint" data-i18n="Pick the device, then the input each instrument is on">Pick the device, then the input each instrument is on</span>
+            </button>
+            <button class="src-btn" data-source="midi">
+                <span class="src-name" data-i18n="MIDI instrument">MIDI instrument</span>
+                <span class="src-hint" data-i18n="Electronic drums, digital piano, keyboard">Electronic drums, digital piano, keyboard</span>
+            </button>
             <!-- All inputs are addable; you can stack several (they mix). -->
             <button class="src-btn" data-source="display">
                 <span class="src-name" data-i18n="Browser tab / system audio">Browser tab / system audio</span>
@@ -1317,6 +1365,6 @@
     <input type="file" id="settings-import-input" accept="application/json,.json" hidden>
 
     <!-- ?v= busts stale caches (iOS Safari + CDN edge) — bump on script changes -->
-    <script src="./script.js?v=11"></script>
+    <script src="./script.js?v=12"></script>
 </body>
 </html>
