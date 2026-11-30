@@ -152,6 +152,12 @@ over any analysed soundtrack, and the soundtrack generator knows where every dru
   nothing.
 - `beatstrip.py`, `groove.js` and `drawcost.js` take `--app <dir>` to run another build of the app
   (an older checkout of `public/`) for a before / after pair.
+- Stereo: `python3 audio/stereo_test.py audio/test` writes a test signal with every drum put left,
+  right or in the middle on purpose (`audio/test/stereo.wav`). `tools/analyze.js` also writes each
+  channel's rhythm spectra (`x_beatL.bin`, `x_beatR.bin`), the stage feeds them to
+  the app's `StereoImage`, and `node tools/stereo_eval.js audio/test/stereo` prints where the app
+  hears every kick, snare and hat and checks it against where the generator put them. To see
+  Surround, render any mode with `"set": {"AUDIO.SURROUND": true}` in the look shot's `--cfg`.
 - Other music: `node tools/analyze.js 1 audio/test/x.wav audio/test/x` analyses any WAV into
   `x.bin` and `x_beat.bin`. With an `x_meta.json` beside them (`{"bpm": …, "kicks": [seconds, …]}`),
   `groove.js --audio audio/test/x`, `beatstrip.py --cfg '{"audio":"audio/test/x"}'` and

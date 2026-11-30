@@ -3,6 +3,8 @@
 // public/script.js):
 //   audio/features.bin       display analyser: frames x (1024 frequency bytes + 2048 time-domain bytes)
 //   audio/features_beat.bin  rhythm analyser (unsmoothed, -120..-10 dB): frames x 1024 frequency bytes
+//   audio/features_beatL.bin, features_beatR.bin   the same for the left and the right channel alone
+//                            (the app's StereoImage, for Surround)
 const { chromium } = require('playwright');
 const { start } = require('./serve');
 const fs = require('fs'), path = require('path');
@@ -27,7 +29,16 @@ const PREFIX = process.argv[4] || 'audio/features';      // writes <prefix>.bin,
         const beat = off.createAnalyser(); beat.fftSize = 2048; beat.smoothingTimeConstant = 0; beat.minDecibels = -120; beat.maxDecibels = -10;
         const mute = off.createGain(); mute.gain.value = 0;
         src.connect(gain); gain.connect(an); an.connect(mute); gain.connect(beat); beat.connect(mute); mute.connect(off.destination);
-        const out = new Uint8Array(frames * 3072), out2 = new Uint8Array(frames * 1024);
+        // each channel on its own, through a two-channel bus like the app's mix bus (mono sits in the middle)
+        const bus = off.createGain(); bus.channelCount = 2; bus.channelCountMode = 'explicit'; bus.channelInterpretation = 'speakers';
+        const split = off.createChannelSplitter(2);
+        gain.connect(bus); bus.connect(split);
+        const sides = [0, 1].map(ch => {
+            const a = off.createAnalyser(); a.fftSize = 2048; a.smoothingTimeConstant = 0; a.minDecibels = -120; a.maxDecibels = -10;
+            split.connect(a, ch); a.connect(mute);
+            return a;
+        });
+        const out = new Uint8Array(frames * 3072), out2 = new Uint8Array(frames * 1024), outL = new Uint8Array(frames * 1024), outR = new Uint8Array(frames * 1024);
         const f = new Uint8Array(1024), t = new Uint8Array(2048), f2 = new Uint8Array(1024);
         for (let i = 0; i < frames; i++) {
             const when = (i + 1) / FPS;
@@ -36,12 +47,14 @@ const PREFIX = process.argv[4] || 'audio/features';      // writes <prefix>.bin,
                 an.getByteFrequencyData(f); an.getByteTimeDomainData(t);
                 out.set(f, i * 3072); out.set(t, i * 3072 + 1024);
                 beat.getByteFrequencyData(f2); out2.set(f2, i * 1024);
+                sides[0].getByteFrequencyData(f2); outL.set(f2, i * 1024);
+                sides[1].getByteFrequencyData(f2); outR.set(f2, i * 1024);
                 off.resume();
             });
         }
         src.start();
         await off.startRendering();
-        window.__out = out; window.__out2 = out2;
+        window.__out = out; window.__out2 = out2; window.__outL = outL; window.__outR = outR;
         return { frames, duration: buf.duration, sampleRate: buf.sampleRate, bytes: out.length };
     }, [LEVEL, INPUT]);
     const pull = async (name, total) => {
@@ -54,6 +67,8 @@ const PREFIX = process.argv[4] || 'audio/features';      // writes <prefix>.bin,
     };
     fs.writeFileSync(path.join(FILM, PREFIX + '.bin'), await pull('__out', meta.bytes));
     fs.writeFileSync(path.join(FILM, PREFIX + '_beat.bin'), await pull('__out2', meta.frames * 1024));
+    fs.writeFileSync(path.join(FILM, PREFIX + '_beatL.bin'), await pull('__outL', meta.frames * 1024));
+    fs.writeFileSync(path.join(FILM, PREFIX + '_beatR.bin'), await pull('__outR', meta.frames * 1024));
     fs.writeFileSync(path.join(FILM, PREFIX + '.json'), JSON.stringify({ ...meta, level: LEVEL, fps: 60, perFrame: 3072 }));
     console.log(JSON.stringify(meta));
     await browser.close();
