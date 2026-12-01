@@ -38,9 +38,15 @@ npm run dist:linux        # dist/SWIRL-<version>-linux-x86_64.AppImage
 `npm run web` (part of every command above) copies `../public` into `www/` and swaps the Google-hosted font for the
 bundled one (`scripts/web.js`, shared with the mobile app). Change the site in `public/`, never in `www/`.
 
-The installers for every system are built by GitHub Actions (`.github/workflows/apps.yml`): on a pull request they go
-to a draft release called `app-preview`, and pushing a tag `v1.2.3` makes a draft release `v1.2.3` with all of them,
-to publish by hand. Bump `version` in `package.json` (and `mobile/package.json`) first.
+The installers for every system are built by GitHub Actions (`.github/workflows/apps.yml`, with
+`.github/scripts/draft-release.sh` deciding where they go):
+
+- a pull request that touches the apps: a draft release called `app-preview`, for trying them
+- a merge into `main` that touches them, or a manual run (Actions → Apps → Run workflow): the draft release
+  `v<version>`, with the version from `package.json`. Check it on GitHub's Releases page and click Publish: that
+  releases it and creates the tag. Once a version is published, later merges leave it alone; for the next release,
+  raise `version` here and in `mobile/package.json` (they must match)
+- a tag `v<version>` pushed by hand works too
 
 ## Opening an unsigned build
 

@@ -95,8 +95,9 @@ The same site as an app: `app/` for macOS, Windows and Linux (Electron), `mobile
 on Windows, keeps the display awake and makes Present full screen; the mobile app runs full screen and keeps the
 screen on. See `app/README.md` and `mobile/README.md`.
 
-GitHub Actions (`.github/workflows/apps.yml`) builds the installers on each system: pushing a tag `v1.2.3` makes a
-draft release with all of them, to publish by hand.
+GitHub Actions (`.github/workflows/apps.yml`) builds the installers on each system. Whenever a merge into `main`
+touches the apps, they land in a draft release `v<version>` (the version in `app/package.json`); publishing that
+draft on GitHub releases them and creates the tag. A manual run (Actions → Apps → Run workflow) does the same.
 
 ## Tech
 
