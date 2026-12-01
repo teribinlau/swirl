@@ -1,8 +1,12 @@
 # The apps, built on the systems they are for: the desktop app (app/) for macOS, Windows and Linux, the mobile app
-# (mobile/) for Android and iOS.
-#   - on a pull request that touches them: build and test everything, and put the installers in a draft release
-#     called "app-preview" (drafts are visible only to the repository's collaborators)
-#   - on a tag v*: build everything and put the installers in a draft release for that tag, to be published by hand
+# (mobile/) for Android and iOS. Every run builds and tests everything; where the installers go is up to
+# .github/scripts/draft-release.sh:
+#   - a pull request that touches the apps: a draft release called "app-preview"
+#   - main, when a merge touches the apps, or a manual run ("Run workflow" under Actions): a draft release
+#     "v<version>" (version from app/package.json), to be published by hand; publishing it creates the tag. Once that
+#     version is published, main leaves it alone until the version is raised
+#   - a tag v<version> pushed by hand: the draft release for that tag
+# (drafts are visible only to the repository's collaborators)
 # Signing is optional and comes from repository secrets; without them the builds are unsigned (see app/README.md):
 #   macOS    MAC_CERTIFICATE (base64 .p12, Developer ID Application), MAC_CERTIFICATE_PASSWORD,
 #            APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID (notarization)
@@ -12,9 +16,11 @@ name: Apps
 
 on:
   pull_request:
-    paths: ['app/**', 'mobile/**', 'public/**', '.github/workflows/apps.yml']
+    paths: ['app/**', 'mobile/**', 'public/**', '.github/workflows/apps.yml', '.github/scripts/**']
   push:
+    branches: [main]
     tags: ['v*']
+    paths: ['app/**', 'mobile/**', 'public/**', '.github/workflows/apps.yml', '.github/scripts/**']
   workflow_dispatch:
 
 permissions:
@@ -200,9 +206,17 @@ jobs:
   release:
     name: Draft release
     needs: [desktop, android, ios]
-    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+    # a preview takes whatever was built; a release only a build in which everything passed
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name != 'pull_request' && needs.desktop.result == 'success' && needs.android.result == 'success' && needs.ios.result == 'success')) }}
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            app/package.json
+            mobile/package.json
+            .github/scripts/draft-release.sh
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v5
         with:
           path: out
@@ -211,24 +225,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-        run: |
-          # the installers, wherever in the artifacts they are (the screenshots of the smoke tests stay out)
-          mkdir -p installers
-          find out -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.AppImage' -o -name '*.apk' -o -name '*.ipa' \) -exec cp {} installers/ \;
-          ls -la installers
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            tag="${GITHUB_REF#refs/tags/}"
-            gh release create "$tag" installers/* --repo "$REPO" --draft --title "SWIRL $tag" \
-              --notes "Installers for macOS, Windows, Linux and Android, and an unsigned iOS build. First launch of unsigned builds: see app/README.md and mobile/README.md."
-          else
-            tag=app-preview
-            head="${{ github.event.pull_request.head.sha }}"
-            note="Built by CI from pull request #${{ github.event.pull_request.number }} at ${head::7}. Not published: a draft for trying the apps; delete it whenever you like."
-            if gh release view "$tag" --repo "$REPO" > /dev/null 2>&1; then
-              gh release edit "$tag" --repo "$REPO" --notes "$note"
-              for a in $(gh release view "$tag" --repo "$REPO" --json assets -q '.assets[].name'); do gh release delete-asset "$tag" "$a" --repo "$REPO" -y; done
-            else
-              gh release create "$tag" --repo "$REPO" --draft --prerelease --title "App preview (not published)" --notes "$note"
-            fi
-            gh release upload "$tag" installers/* --repo "$REPO" --clobber
-          fi
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: bash .github/scripts/draft-release.sh
