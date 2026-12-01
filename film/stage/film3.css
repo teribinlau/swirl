@@ -70,7 +70,11 @@ body.f3.en .f3-p { font: 430 18px/1.45 var(--sans3); letter-spacing: -.002em; }
 .f3-ico .fillred { fill: var(--red); stroke: none; }
 
 /* ---------------------------------------------------------------- the seal */
-.f3-seal { position: absolute; display: flex; align-items: center; justify-content: center; background: var(--red); color: #fff; mix-blend-mode: multiply; }
+/* It is opaque: what it is pressed over (the ink of a plate, the hairline round it) does not show through.
+   A little of its own ink is missing here and there, as with a real stamp. */
+.f3-seal { position: absolute; display: flex; align-items: center; justify-content: center; background: var(--red); color: #fff;
+    -webkit-mask-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='260'><filter id='w' x='0' y='0' width='100%25' height='100%25'><feTurbulence type='fractalNoise' baseFrequency='0.62' numOctaves='2' seed='4'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -9 6.9'/></filter><rect width='100%25' height='100%25' filter='url(%23w)'/></svg>");
+    -webkit-mask-size: 260px 260px; }
 body.f3.zh .f3-seal { width: 104px; height: 104px; border-radius: 12px; font: 900 34px/1.08 var(--serif-zh); letter-spacing: .06em; text-align: center; }
 body.f3.en .f3-seal { width: 118px; height: 118px; border-radius: 50%; font: 700 12px/1.5 var(--sans3); letter-spacing: .24em; text-align: center; }
 .f3-seal::after { content: ''; position: absolute; inset: 6px; border: 1.5px solid rgba(255, 255, 255, .85); border-radius: inherit; }
@@ -143,7 +147,7 @@ body.f3.en .f3-ml span, body.f3.en .f3-nm { font: 400 21px/22px var(--serif-en);
 .f3-one { position: absolute; white-space: nowrap; }
 body.f3.zh .f3-one b { font: 900 21px/1.3 var(--serif-zh); letter-spacing: .04em; margin-right: 14px; }
 body.f3.en .f3-one b { font: italic 400 27px/1.1 var(--serif-en); margin-right: 14px; }
-.f3-one span { font: 500 16px/1.3 var(--sans3); opacity: .82; }
+.f3-one b + span { font: 500 16px/1.3 var(--sans3); opacity: .8; }
 .f3-count { position: absolute; font: italic 300 30px/1 var(--num); font-variation-settings: 'opsz' 144, 'SOFT' 100, 'WONK' 1; white-space: nowrap; text-align: right; }
 .f3-count i { color: var(--red); font-style: italic; display: inline-block; }
 .f3-count small { font: 500 11px/1 var(--sans3); letter-spacing: .2em; opacity: .55; margin-left: 6px; }
@@ -185,3 +189,9 @@ body.f3.en .f3-tick-n b { font: italic 400 27px/1.12 var(--serif-en); padding-ri
 
 /* every text of a shot, laid out unseen so that its fonts are there from the first frame (K3.L in kit3.js) */
 .f3-pre { position: absolute; left: 0; top: 0; width: 1200px; height: 10px; overflow: hidden; opacity: 0; pointer-events: none; }
+
+/* ---------------------------------------------------------------- the white edition
+   The same book on white stock (SHOTCFG.paper = 'white', see K3.begin): no tint, no grain. */
+body.f3.white { --paper: #FFFFFF; --paper-2: #F1F1EF; --f3-ink: #161514; --rule: rgba(22, 21, 20, .22); }
+body.f3.white .f3-grain, body.f3.white .f3-sheet:not(.red):not(.blue):not(.ink)::after { opacity: 0; }
+body.f3.white .f3-onpic { color: #fff; }

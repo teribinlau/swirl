@@ -46,7 +46,7 @@
             T.yes = T.ask.querySelector('.yes');
             // the green light, bottom right of the app
             const dot = FILM.app.rect('#mic-dot'), gx = SX + dot.cx * S, gy = SY + dot.cy * S;
-            T.green = K3.leader([[gx, gy + 5], [gx, SY + SH + 26]], L('绿灯亮了：它在听。', 'Green light: it is listening.'), 'right');
+            T.green = K3.leader([[gx, gy + 11], [gx, SY + SH + 26]], L('绿灯亮了：它在听。', 'Green light: it is listening.'), 'right');
 
             // ---- step 2: five kinds of source, each with a cable into the screen
             T.body2 = K3.t('f3-p'); K.css(T.body2, { left: '76px', top: '362px', width: '340px' });

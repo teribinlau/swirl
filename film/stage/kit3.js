@@ -1,6 +1,7 @@
 // Film 3 — "Instructions for Use": shared parts. A manual on paper (see film3.css). 100 BPM: a beat
 // is 36 frames, a bar 144; the film is 40 bars, 5760 frames. Every text comes in two languages:
 // window.SHOTCFG.lang ('zh', the default, or 'en') picks one for the whole render, the app's UI included.
+// window.SHOTCFG.paper picks the stock the book is printed on: 'cream' (the default) or 'white'.
 (() => {
     const { E, p, lerp, clamp } = FILM;
     const K3 = window.K3 = {};
@@ -8,6 +9,7 @@
     K3.BEAT = BEAT; K3.BAR = BAR; K3.TOTAL = TOTAL;
     K3.B = (bar, beat = 0) => (bar - 1) * BAR + Math.round(beat * BEAT);      // frame of bar (1-indexed) + beats, from the start of the film
     K3.lang = () => (window.SHOTCFG && window.SHOTCFG.lang) || 'zh';
+    K3.paper = () => (window.SHOTCFG && window.SHOTCFG.paper) === 'white' ? 'white' : 'cream';
     // Every text the film can show is laid out once, unseen, while a shot is set up, in every face the film sets
     // type in: the fonts come in subsets by script, and a subset first needed in the middle of a shot (a caption
     // that changes, an address being typed) would arrive a frame late.
@@ -30,7 +32,7 @@
     // Once per shot, in setup(): the paper, the frame of the screen, the furniture round the page.
     // step: what the top right corner says; page: the page number.
     K3.begin = ({ step = '', page = 1 } = {}) => {
-        document.body.classList.add('f3', K3.lang());
+        document.body.classList.add('f3', K3.lang(), K3.paper());
         pre = K.el('div', 'f3-pre', gfx());
         for (const f of FACES) K.el('div', '', pre).style.font = f;
         for (const t of said) lay(t);
@@ -81,10 +83,11 @@
     K3.tr = k => note(K3.lang() === 'en' ? k : K.zh(k));
     // what the corners of the page say
     K3.page = (step, page) => { const c = K3.G.chrome; if (!c) return; c.querySelector('.tr').textContent = step; c.querySelector('.br').textContent = K3.L('第 ' + page + ' 页', 'P. ' + String(page).padStart(2, '0')); };
-    // a mode as the app ships it; Kaleido and Comet with the panel's colour gain raised, as in the second film
+    // a mode as the app ships it; Kaleido and Comet with the panel's colour gain raised, as in the second film,
+    // and Smoke too (at the factory 0.41 its plumes are dim against this soundtrack)
     K3.mode = (name, extra) => {
         FILM.app.preset(name);
-        const fix = { KALEIDO: { 'AUDIO.COLOR_GAIN': 1.3 }, COMET: { 'AUDIO.COLOR_GAIN': 0.9 } }[name];
+        const fix = { KALEIDO: { 'AUDIO.COLOR_GAIN': 1.3 }, COMET: { 'AUDIO.COLOR_GAIN': 0.9 }, SMOKE: { 'AUDIO.COLOR_GAIN': 0.9 } }[name];
         if (fix || extra) FILM.app.set(Object.assign({}, fix || {}, extra || {}));
     };
 
@@ -128,11 +131,14 @@
         return lines.map(t => { const o = K.el('span', 'f3-ln', el); const s = K.el('span', '', o, t); return s; });
     };
     // x: 0..1 through the whole entrance; each: the share of that time one piece takes. Pieces come up from below.
+    // (a piece that has not begun is not there at all: where the line is set tighter than its glyphs are tall,
+    // as in the wordmark, the top of a letter would still peep in under the edge it waits behind)
     K3.up = (spans, x, each = 0.55, ease = E.outExpo) => {
         const n = spans.length;
         spans.forEach((s, i) => {
             const a = n > 1 ? (i / (n - 1)) * (1 - each) : 0, q = ease(clamp((x - a) / each));
             s.style.transform = `translateY(${((1 - q) * 112).toFixed(2)}%)`;
+            s.style.visibility = q > 0 ? '' : 'hidden';
         });
     };
     // ... and leave upwards
@@ -141,6 +147,7 @@
         spans.forEach((s, i) => {
             const a = n > 1 ? (i / (n - 1)) * (1 - each) : 0, q = ease(clamp((x - a) / each));
             s.style.transform = `translateY(${(-q * 118).toFixed(2)}%)`;
+            s.style.visibility = q < 1 ? '' : 'hidden';
         });
     };
     // in over [a, a + din], out over [b, b + dout] (frames); b = null: stays
@@ -150,6 +157,10 @@
     K3.rule = (x, y, w, parent) => K.css(K.el('div', 'f3-rule', parent || gfx()), { left: x + 'px', top: y + 'px', width: w + 'px', transform: 'scaleX(0)' });
     K3.grow = (rule, x) => { rule.style.transform = `scaleX(${E.outQuart(clamp(x)).toFixed(4)})`; };
     K3.fade = (el, a) => { el.style.opacity = clamp(a).toFixed(3); };
+
+    // How much of a line is drawn, 0..1 (the line is one dash as long as itself, pushed off its start). A line not
+    // begun is not there at all: with round ends, a dash of no length would still leave a dot at the far end.
+    const drawn = (e, x) => { e.setAttribute('stroke-dashoffset', (1 - x).toFixed(4)); e.style.visibility = x > 0 ? '' : 'hidden'; };
 
     // ------------------------------------------------------------ pictograms (48 x 48, drawn as lines)
     const ICONS = {
@@ -189,10 +200,12 @@
         const svg = K.svg('svg', { class: 'f3-ico', viewBox: '0 0 48 48', width: size, height: size }, parent || gfx());
         svg.style.left = x + 'px'; svg.style.top = y + 'px';
         svg.style.setProperty('--sw', (2 * 48 / size).toFixed(3));
+        const line = size < 24 ? 1.5 : 2;                  // px on the page: a small pictogram is drawn with a finer pen
         for (const d of ICONS[name]) {
             const dot = /h\.01$/.test(d);
             const e = K.svg('path', { d, pathLength: 1, 'stroke-dasharray': dot ? '' : '1 1', 'stroke-dashoffset': dot ? 0 : 1 }, svg);
-            e.style.strokeWidth = ((dot ? 3.4 : 2) * 48 / size).toFixed(3);
+            if (!dot) e.style.visibility = 'hidden';
+            e.style.strokeWidth = ((dot ? 1.7 * line : line) * 48 / size).toFixed(3);
             if (dot) e.style.opacity = 0;
         }
         return svg;
@@ -201,7 +214,7 @@
         const ps = [...svg.querySelectorAll('path')], n = ps.length;
         ps.forEach((e, i) => {
             const a = n > 1 ? (i / (n - 1)) * (1 - each) : 0, q = E.ioCubic(clamp((x - a) / each));
-            if (e.getAttribute('stroke-dasharray')) e.setAttribute('stroke-dashoffset', (1 - q).toFixed(4)); else e.style.opacity = q > 0.5 ? 1 : 0;
+            if (e.getAttribute('stroke-dasharray')) drawn(e, q); else e.style.opacity = q > 0.5 ? 1 : 0;
         });
     };
     // a free line (SVG path in stage px) that draws itself
@@ -209,21 +222,26 @@
         const svg = K.svg('svg', { class: 'f3-ico ' + cls, viewBox: '0 0 1280 720', width: 1280, height: 720 }, parent || gfx());
         svg.style.left = '0px'; svg.style.top = '0px';
         const e = K.svg('path', { d, pathLength: 1, 'stroke-dasharray': '1 1', 'stroke-dashoffset': 1 }, svg);
-        e.style.strokeWidth = 1.5;
-        return { svg, path: e, set (x) { e.setAttribute('stroke-dashoffset', (1 - clamp(x)).toFixed(4)); } };
+        e.style.strokeWidth = 1.5; e.style.visibility = 'hidden';
+        return { svg, path: e, set (x) { drawn(e, clamp(x)); } };
     };
+
+    // a circle that draws itself, clockwise from three o'clock (two half turns: one arc cannot close on itself,
+    // and an arc that nearly does has its middle wherever the last hundredth of a pixel puts it)
+    K3.circle = (cx, cy, r, parent, cls) => K3.line(`M ${cx + r} ${cy} a ${r} ${r} 0 1 1 ${-2 * r} 0 a ${r} ${r} 0 1 1 ${2 * r} 0`, parent, cls);
 
     // ------------------------------------------------------------ sheets: a page sliding over the page
     // cover(x, from): x 0..1 how far the sheet has come in from that side ('bottom', 'top', 'left', 'right');
     // leave(x, to): how far it has gone out towards a side.
     K3.sheet = (cls = '') => {
         const el = K.el('div', 'f3-sheet ' + cls, gfx());
-        el.style.transform = 'translateY(101%)';
+        const OFF = 106;                    // % of the page a sheet is away when it is out: far enough for the shadow of its edge to be out too
+        el.style.transform = `translateY(${OFF}%)`;
         const axis = { bottom: [0, 1], top: [0, -1], left: [-1, 0], right: [1, 0] };
         return {
             el,
-            cover (x, from = 'bottom', ease = E.ioCubic) { const [ax, ay] = axis[from], q = 1 - ease(clamp(x)); el.style.transform = `translate(${(ax * q * 101).toFixed(3)}%, ${(ay * q * 101).toFixed(3)}%)`; },
-            leave (x, to = 'top', ease = E.ioCubic) { const [ax, ay] = axis[to], q = ease(clamp(x)); el.style.transform = `translate(${(ax * q * 101).toFixed(3)}%, ${(ay * q * 101).toFixed(3)}%)`; },
+            cover (x, from = 'bottom', ease = E.ioCubic) { const [ax, ay] = axis[from], q = 1 - ease(clamp(x)); el.style.transform = `translate(${(ax * q * OFF).toFixed(3)}%, ${(ay * q * OFF).toFixed(3)}%)`; },
+            leave (x, to = 'top', ease = E.ioCubic) { const [ax, ay] = axis[to], q = ease(clamp(x)); el.style.transform = `translate(${(ax * q * OFF).toFixed(3)}%, ${(ay * q * OFF).toFixed(3)}%)`; },
         };
     };
 
@@ -262,6 +280,7 @@
                 const q = out ? -p(f, b, b + 24, E.inCubic) : 1 - p(f, a, a + 40, E.outExpo);
                 const bump = g == null || out ? 0 : 0.014 * K3.kick(g);
                 num.style.transform = `translateY(${(q * 112).toFixed(2)}%) scale(${(1 + bump).toFixed(4)})`;
+                num.style.visibility = Math.abs(q) < 1 ? '' : 'hidden';
                 if (out) K3.off(hs, p(f, b + 2, b + 22)); else K3.up(hs, p(f, a + 14, a + 58));
                 rule.style.transform = `scaleX(${(out ? 1 - p(f, b, b + 18, E.inCubic) : p(f, a + 30, a + 70, E.outQuart)).toFixed(4)})`;
             } };
@@ -275,6 +294,7 @@
             K.el('span', 'f3-li-tag', row, 'abcdefg'[i] + '.'); K.el('span', 'f3-li-txt', row, t);
             const chk = K.svg('svg', { class: 'f3-ico f3-li-chk', viewBox: '0 0 20 20', width: 18, height: 18 }, row);
             const pth = K.svg('path', { d: 'M3 10.5 l4.5 4.5 l9.5 -10.5', pathLength: 1, 'stroke-dasharray': '1 1', 'stroke-dashoffset': 1 }, chk);
+            pth.style.visibility = 'hidden';
             return { row, pth };
         });
         return { root, rows,
@@ -283,7 +303,7 @@
                     const [a, done] = times[i];
                     r.row.style.opacity = (p(f, a, a + 16) * (out != null ? 1 - p(f, out + i * 3, out + 14 + i * 3) : 1)).toFixed(3);
                     r.row.style.transform = `translateX(${((1 - p(f, a, a + 26, E.outExpo)) * -16).toFixed(2)}px)`;
-                    r.pth.setAttribute('stroke-dashoffset', (1 - (done == null ? 0 : p(f, done, done + 14, E.outCubic))).toFixed(4));
+                    drawn(r.pth, done == null ? 0 : p(f, done, done + 14, E.outCubic));
                 });
             } };
     };

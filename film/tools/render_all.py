@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Render every chunk of the film to lossless intermediates (out/shots/NN_<shot>_<from>.mkv), in parallel.
-   render_all.py [--film 2|3] [--lang zh|en] [--par 3] [--only shotA,shotB:300] [--force shotA,shotB:300]
+   render_all.py [--film 2|3] [--lang zh|en] [--paper white] [--par 3] [--only shotA,shotB:300] [--force shotA,shotB:300]
    --film 2: the second film (out/shots2/); its grid of nine tiles must be rendered first (tools/tiles.py)
    --film 3: the third film, in one language at a time (out/shots3_zh/, out/shots3_en/); its nine plates
-             must be rendered first (tools/tiles.py --film 3)
+             must be rendered first (tools/tiles.py --film 3). --paper white: its white edition
+             (out/shots3_zh_white/, out/shots3_en_white/)
    Chunks whose file already has the right frame count are skipped unless forced; a chunk is named by its
    shot, or shot:first-frame when a shot is split (open, filt, panel)."""
 import subprocess, os, sys, json, time, concurrent.futures as cf
@@ -12,7 +13,8 @@ args = sys.argv[1:]
 FILM2 = '--film' in args and args[args.index('--film') + 1] == '2'
 FILM3 = '--film' in args and args[args.index('--film') + 1] == '3'
 LANG = args[args.index('--lang') + 1] if '--lang' in args else 'zh'
-OUT = os.path.join(F, f'out/shots3_{LANG}' if FILM3 else 'out/shots2' if FILM2 else 'out/shots'); os.makedirs(OUT, exist_ok=True)
+PAPER = args[args.index('--paper') + 1] if '--paper' in args else 'cream'
+OUT = os.path.join(F, f'out/shots3_{LANG}' + ('' if PAPER == 'cream' else '_' + PAPER) if FILM3 else 'out/shots2' if FILM2 else 'out/shots'); os.makedirs(OUT, exist_ok=True)
 JOBS = [('open', 0, 479), ('open', 480, 959), ('sources', 0, 479)]
 JOBS += [(f'mode{i}', 0, n - 1) for i, n in zip(range(1, 10), [120, 120, 120, 120, 60, 60, 120, 120, 120])]
 JOBS += [(f'mat{i}', 0, 239) for i in range(1, 5)]
@@ -33,7 +35,7 @@ if FILM3:
             'f3_spec': [0, 144], 'f3_yours': [0, 504, 1008], 'f3_auto': [0, 360, 720], 'f3_end': [0, 360, 720]}
     JOBS = [(s, a, b - 1) for s, cuts in CUTS.items() for a, b in zip(cuts, cuts[1:])]
     assert sum(b - a + 1 for _, a, b in JOBS) == 5760
-CFG = ['--cfg', json.dumps({'lang': LANG})] if FILM3 else []
+CFG = ['--cfg', json.dumps({'lang': LANG, 'paper': PAPER})] if FILM3 else []
 par = int(args[args.index('--par') + 1]) if '--par' in args else 3
 force = set(args[args.index('--force') + 1].split(',')) if '--force' in args else set()
 only = set(args[args.index('--only') + 1].split(',')) if '--only' in args else None

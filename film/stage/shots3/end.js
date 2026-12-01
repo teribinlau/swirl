@@ -17,8 +17,8 @@
     const C = () => window.SHOTCFG || {};
     const SCENES = [['KALEIDO', 'NONE', 'CHROME'], ['RAINBOW', 'NONE', 'OIL']];
     const CLOSE = [244, 272], DARK = [272, 285], INK = 286, CARD = 288, SEAL = K3.BAR * 3, LAND = K3.BAR * 4 + 36;
-    const PX = 962, PY = 322, PR = 170, PS = 0.62, PA = 256;        // the plate of the back cover: its middle, its radius, the app's scale in it, and the app's height at its middle
-                                                                    // (Ink runs down from the top edge: the plate looks at the upper part of the picture)
+    const PX = 962, PY = 322, PR = 170, PS = 0.62, PA = 278;        // the plate of the back cover: its middle, its radius, the app's scale in it, and the app's height at its middle
+                                                                    // (Ink runs down from the top edge: the plate looks at the upper part of the picture, and touches its top)
     let T = {};
 
     FILM.define('f3_end', {
@@ -61,7 +61,7 @@
             T.rule2 = K3.rule(72, 536, 610);
             const STEPS = L(['打开网页', '给它声音', '选一种画法', '调成你的', '让它自己玩'], ['Open the page', 'Feed it sound', 'Pick a mode', 'Make it yours', 'Let it play']);
             T.steps = STEPS.map((s, i) => { const el = K.el('div', 'f3-recap', null, `<i>${i + 1}</i><span>${s}</span>`); K.css(el, { left: (72 + i * 123) + 'px', top: '552px', opacity: 0 }); return el; });
-            T.ring = K3.line(`M ${PX + PR + 8} ${PY} a ${PR + 8} ${PR + 8} 0 1 1 -0.01 -0.2`);
+            T.ring = K3.circle(PX, PY, PR + 4);
             T.fig = K3.t('f3-fig', L('图 6 — 最后一个和弦，落在纸上', 'Fig. 6 — The last chord, landing on paper')); K.css(T.fig, { left: (PX - 170) + 'px', top: (PY + PR + 24) + 'px', width: '340px', textAlign: 'center', opacity: 0 });
             T.seal = K3.seal(PX - PR - 34, PY + PR - 96, -8, L('玩得<br>开心', 'HAVE<br>FUN<br>· III ·'));
             // the drop that lands as the full stop

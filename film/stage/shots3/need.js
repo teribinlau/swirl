@@ -26,7 +26,7 @@
             ];
             T.items = items.map((it, i) => {
                 const cx = XS[i], o = {};
-                o.ring = K3.line(`M ${cx + R} ${CY} a ${R} ${R} 0 1 1 -0.01 -0.2`);
+                o.ring = K3.circle(cx, CY, R);
                 o.tag = K3.t('f3-num', 'ABC'[i]); K.css(o.tag, { left: (cx - R - 10) + 'px', top: (CY - R - 40) + 'px', fontSize: '64px' });
                 if (it.icon) o.icon = K3.icon(it.icon, cx - 50, CY - 50, 100);
                 o.name = K3.t('f3-h3'); K.css(o.name, { left: (cx - 160) + 'px', top: (CY + R + 28) + 'px', width: '320px', textAlign: 'center' });

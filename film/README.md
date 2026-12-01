@@ -98,6 +98,10 @@ npm run encode3   # out/SWIRL-demo3-zh-1080p60.mp4 and out/SWIRL-demo3-en-1080p6
 ```
 
 One language took 23 minutes to render on 4 cores (`--par 4`); its intermediates are about 3.5 GB.
+
+It comes on two stocks: cream (the default) and white. For the white edition add `--paper white` to
+`render_all.py` and `FILM_PAPER=white` to `assemble.sh` (or `"paper":"white"` to a still's `--cfg`); the
+plates of the specimen sheet are the same for both.
 One language at a time: `python3 tools/render_all.py --film 3 --lang en`, then
 `FILM=3 FILM_LANG=en bash tools/assemble.sh 18 out/SWIRL-demo3-en-1080p60.mp4`. A single still, in a
 language: `node tools/render.js f3_cover --stills 420 --cfg '{"lang":"en"}'`.
@@ -120,8 +124,9 @@ language: `node tools/render.js f3_cover --stills 420 --cfg '{"lang":"en"}'`.
   and brackets that point at the interface, and the ways one page covers another (sheets, a disc,
   doors, slats).
 - The modes are shown as the app ships them, except Kaleido and Comet, played with the panel's colour
-  gain raised as in the second film (`K3.mode`). Materials and filters are clicked, so they come with
-  the app's own defaults.
+  gain raised as in the second film, and Smoke (0.9 instead of 0.41: its plumes are dim against this
+  soundtrack otherwise) (`K3.mode`). Materials and filters are clicked, so they come with the app's
+  own defaults.
 - A page that changes without the app being seen to jump is always covered at the cut: every shot
   boots its own app.
 - `f3_spec` runs without the app: its nine plates are rendered by the `f3_tile_*` shots

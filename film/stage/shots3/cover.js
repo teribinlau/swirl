@@ -33,7 +33,7 @@
             T.rule = K3.rule(72, 432, 430);
             T.body = K3.t('f3-p'); K.css(T.body, { left: '72px', top: '452px', width: '470px' });
             T.bodyS = K3.lines(T.body, L(['一共五步，大约九十秒。', '看完，就会用了。'], ['Five steps. About ninety seconds.', 'After that, you know how.']));
-            T.circle = K3.line(`M ${CX + R + 8} ${CY} a ${R + 8} ${R + 8} 0 1 1 -0.01 -0.2`);
+            T.circle = K3.circle(CX, CY, R + 4);
             T.fig = K3.t('f3-fig', L('图 1 — 声音，落在纸上', 'Fig. 1 — Sound, landing on paper')); K.css(T.fig, { left: (CX - 150) + 'px', top: (CY + R + 26) + 'px', width: '300px', textAlign: 'center' });
             T.seal = K3.seal(CX - R - 26, CY + R - 92, -8);
             T.sheet = K3.sheet();
