@@ -34,7 +34,7 @@ draft=$(gh release view "$tag" --repo "$REPO" --json isDraft -q .isDraft 2>/dev/
 if [ "$draft" = false ]; then
     case "$kind" in
         main)    echo "::notice::$tag is published already, so there is nothing to draft. For a new release, raise the version in app/package.json and mobile/package.json." ;;
-        preview) echo "::warning::the preview release (app-preview) has been published, so it is left as it is. Turn it back into a draft (Releases → app-preview → Edit → Save as draft) for previews to go there again." ;;
+        preview) echo "::warning::the preview release (app-preview) has been published, so it is left as it is. Delete it on the Releases page; the next pull request makes a new preview draft." ;;
         tag)     echo "::error::$tag is published already"; exit 1 ;;
     esac
     exit 0
