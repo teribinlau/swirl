@@ -1,0 +1,30 @@
+{
+  "name": "swirl-app",
+  "productName": "SWIRL",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SWIRL — audio-reactive fluid, as a desktop app",
+  "author": {
+    "name": "ilililab",
+    "url": "https://swirl.ilililab.de"
+  },
+  "homepage": "https://swirl.ilililab.de",
+  "license": "MIT",
+  "main": "main.js",
+  "desktopName": "swirl.desktop",
+  "scripts": {
+    "web": "node scripts/web.js www",
+    "start": "npm run web && electron .",
+    "test": "npm run web && node test/smoke.js",
+    "dist": "npm run web && electron-builder --config electron-builder.config.js",
+    "dist:mac": "npm run web && electron-builder --config electron-builder.config.js --mac",
+    "dist:win": "npm run web && electron-builder --config electron-builder.config.js --win",
+    "dist:linux": "npm run web && electron-builder --config electron-builder.config.js --linux"
+  },
+  "devDependencies": {
+    "@fontsource/jetbrains-mono": "5.3.0",
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.65.1"
+  }
+}

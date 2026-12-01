@@ -1,0 +1,28 @@
+{
+  "name": "swirl-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SWIRL — audio-reactive fluid, as an iOS and Android app (Capacitor)",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "web": "node ../app/scripts/web.js www",
+    "sync": "npm run web && cap sync",
+    "assets": "capacitor-assets generate --android --ios --iconBackgroundColor '#000000' --iconBackgroundColorDark '#000000' --splashBackgroundColor '#000000' --splashBackgroundColorDark '#000000'",
+    "android:debug": "npm run sync && cd android && ./gradlew assembleDebug",
+    "android:release": "npm run sync && cd android && ./gradlew assembleRelease",
+    "ios:open": "npm run sync && cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "9.0.0",
+    "@capacitor/core": "9.0.0",
+    "@capacitor/ios": "9.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "4.0.0",
+    "@capacitor/cli": "9.0.0",
+    "@fontsource/jetbrains-mono": "5.3.0"
+  }
+}

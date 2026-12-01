@@ -201,6 +201,24 @@ function isSafari () {
     return /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|Edg|OPR/i.test(ua);
 }
 
+// The desktop app (app/ in the repository, built with Electron) runs this page and says what it can do through
+// window.swirlApp = { platform, systemAudio, version } (see app/preload.js). In a browser, and in the mobile apps,
+// it is not there.
+const APP = window.swirlApp || null;
+
+// Whether "Browser tab / system audio" can work here. In the desktop app it is "System audio": everything the
+// computer plays, which only Windows lets an app take.
+function canCaptureDisplay () {
+    if (APP) return !!APP.systemAudio;
+    return !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) && !isSafari() && !isPhoneOrTablet();
+}
+
+// A phone or a tablet (any browser on them, and the mobile apps): no tab or system audio there. iPhones and iPads
+// run WebKit, which gives a screen share no sound even where it has getDisplayMedia; Android has no getDisplayMedia.
+function isPhoneOrTablet () {
+    return isIOS() || /Android/i.test(navigator.userAgent);
+}
+
 // macOS (not iOS). Display-capture audio rules differ per OS: on a Mac no
 // browser can capture whole-screen/window audio — only Chrome/Edge TAB
 // shares carry audio — while on Windows "entire screen + share audio" works.
@@ -5693,6 +5711,10 @@ const STRINGS = {
         'Microphone': '麦克风',
         'Use the default system microphone': '使用默认系统麦克风',
         'Browser tab / system audio': '浏览器标签 / 系统音频',
+        'System audio': '系统声音',
+        'Everything this computer is playing': '这台电脑正在播放的一切',
+        'On a Mac: play it into BlackHole, then pick BlackHole under Audio interface': 'Mac 上：先把声音送进 BlackHole，再在「声卡 / 乐器」里选 BlackHole',
+        'Pick the monitor of your speakers under Audio interface': '在「声卡 / 乐器」里选择扬声器的监听（Monitor）输入',
         'Pick a tab or share your screen with audio': '选择一个标签页或共享带音频的屏幕',
         'Audio file': '音频文件',
         'MP3, WAV, OGG — plays on loop': 'MP3, WAV, OGG — 循环播放',
@@ -5738,6 +5760,7 @@ const STRINGS = {
 
         // ── Status / hint messages ──────────────────────────────
         'Not supported in this browser — try Chrome or Edge': '此浏览器不支持 — 请试用 Chrome 或 Edge',
+        'Not on phones and tablets — this needs a computer': '手机和平板上用不了，需要在电脑上',
         'Safari can’t capture tab / system audio — use Chrome or Edge, or add an audio file.':
             'Safari 无法捕获标签页 / 系统音频 —— 请改用 Chrome 或 Edge,或添加音频文件。',
         'Loading devices…': '加载设备中…',
@@ -6654,6 +6677,13 @@ window.addEventListener('DOMContentLoaded', () => {
             panel.classList.remove('open');
             panelToggle.classList.remove('open');
         }
+        // In the desktop app, presenting is full screen too
+        if (APP && on && !document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+        if (APP && !on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    });
+    // ... and leaving full screen (Esc) stops presenting
+    if (APP) document.addEventListener('fullscreenchange', () => {
+        if (!document.fullscreenElement && document.body.classList.contains('presenting')) presentToggle.click();
     });
 
     const overlay = document.getElementById('overlay');
@@ -6671,15 +6701,25 @@ window.addEventListener('DOMContentLoaded', () => {
     // but never delivers audio tracks from it (WebKit doesn't implement
     // display-capture audio), so the button would always dead-end there.
     const displayBtn = document.querySelector('.src-btn[data-source="display"]');
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia || isSafari()) {
+    if (APP) {
+        // the desktop app: there are no tabs, only the computer's own sound
+        const nameEl = displayBtn.querySelector('.src-name'), hintEl = displayBtn.querySelector('.src-hint');
+        nameEl.dataset.i18n = 'System audio';
+        hintEl.dataset.i18n = APP.systemAudio ? 'Everything this computer is playing'
+            : APP.platform === 'darwin' ? 'On a Mac: play it into BlackHole, then pick BlackHole under Audio interface'
+            : 'Pick the monitor of your speakers under Audio interface';
+        nameEl.textContent = t(nameEl.dataset.i18n); hintEl.textContent = t(hintEl.dataset.i18n);
+    }
+    if (!canCaptureDisplay()) {
         displayBtn.disabled = true;
         // permaDisabled keeps showOverlay()'s blanket re-enable from
         // resurrecting the button after an unrelated error.
         displayBtn.dataset.permaDisabled = '1';
         // Tag with i18n key so applyLanguage() can re-render on toggle
         const hintEl = displayBtn.querySelector('.src-hint');
-        const key = isSafari()
-            ? 'Safari can’t capture tab / system audio — use Chrome or Edge, or add an audio file.'
+        const key = APP ? hintEl.dataset.i18n
+            : isPhoneOrTablet() ? 'Not on phones and tablets — this needs a computer'
+            : isSafari() ? 'Safari can’t capture tab / system audio — use Chrome or Edge, or add an audio file.'
             : 'Not supported in this browser — try Chrome or Edge';
         hintEl.dataset.i18n = key;
         hintEl.textContent = t(key);
@@ -6858,7 +6898,7 @@ window.addEventListener('DOMContentLoaded', () => {
             });
             return b;
         };
-        const noDisplay = !navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia || isSafari();
+        const noDisplay = !canCaptureDisplay();
         add.appendChild(mkAdd(t('+ Mic'), 'mic', false));
         add.appendChild(mkAdd(t('+ System'), 'display', noDisplay));
         add.appendChild(mkAdd(t('+ File'), 'file', false));

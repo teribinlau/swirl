@@ -88,6 +88,16 @@ npx serve -l 8765
 
 Then open `http://localhost:8765` and grant microphone access on first visit.
 
+## Apps
+
+The same site as an app: `app/` for macOS, Windows and Linux (Electron), `mobile/` for Android and iOS
+(Capacitor). Both run the page from inside themselves, so they work offline. The desktop app also takes system audio
+on Windows, keeps the display awake and makes Present full screen; the mobile app runs full screen and keeps the
+screen on. See `app/README.md` and `mobile/README.md`.
+
+GitHub Actions (`.github/workflows/apps.yml`) builds the installers on each system: pushing a tag `v1.2.3` makes a
+draft release with all of them, to publish by hand.
+
 ## Tech
 
 - **WebGL fluid**: Forked from [PavelDoGreat/WebGL-Fluid-Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation) (MIT)
@@ -106,6 +116,8 @@ Then open `http://localhost:8765` and grant microphone access on first visit.
   - `LDR_LLL1_0.png` — blue-noise texture that dithers the bloom pass
 - `wrangler.jsonc` — Cloudflare Workers config; serves `public/` as static assets
 - `DESIGN.md` — Reference design system spec (opencode.ai)
+- `app/` — the desktop app (see `app/README.md`); `mobile/` — the Android and iOS app (see `mobile/README.md`);
+  `.github/workflows/apps.yml` builds both. Neither is deployed with the site
 - `film/` — source of the demo video: renders the real app frame by frame
   (see `film/README.md`), which also makes it the test bench for how the modes
   move with music; not deployed
