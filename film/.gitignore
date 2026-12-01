@@ -8,5 +8,7 @@ audio/features.json
 audio/music_meta.json
 audio/features2*
 audio/music2_meta.json
+audio/features3*
+audio/music3_meta.json
 audio/test/
 __pycache__/
