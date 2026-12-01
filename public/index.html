@@ -1259,6 +1259,9 @@
             .tooltip { display: none !important; }
         }
     </style>
+    <!-- The opening (the lab's logo) in the apps, or with ?intro: in the head, so that it covers the page from the
+         first paint. It does nothing in a browser otherwise. -->
+    <script src="./intro.js?v=1"></script>
 </head>
 <body>
     <canvas></canvas>
@@ -1403,6 +1406,6 @@
     <input type="file" id="settings-import-input" accept="application/json,.json" hidden>
 
     <!-- ?v= busts stale caches (iOS Safari + CDN edge) — bump on script changes -->
-    <script src="./script.js?v=15"></script>
+    <script src="./script.js?v=16"></script>
 </body>
 </html>

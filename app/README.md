@@ -11,9 +11,12 @@ works offline and asks the network for nothing (its font comes with it). What it
   behind another one — on a second screen or a projector, for hours.
 - **Present is full screen.** Esc leaves both. The menu has full screen too (F11, or ⌃⌘F on a Mac).
 - The window comes back where it was, on the screen it was on if that screen is still there.
+- **It opens with the lab's logo**, which is then poured into the fluid (`../public/intro.js`; a key or a click skips
+  it). The mobile apps open with it too.
 
 Everything else is the site as it is: the page knows it is in the app only through `window.swirlApp`
-(`preload.js`), which tells it the platform and whether system audio works.
+(`preload.js`), which tells it the platform and whether system audio works; that it is there at all is what makes
+the page play the opening.
 
 ## Run, test, package
 

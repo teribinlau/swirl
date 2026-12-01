@@ -206,6 +206,11 @@ function isSafari () {
 // it is not there.
 const APP = window.swirlApp || null;
 
+// The opening (intro.js, loaded before this file): the lab's logo, when the app starts. While it is on the screen,
+// window.__intro.hold is true: the fluid is left empty and the music draws nothing. At its end intro.js pours the
+// logo into the fluid (pourIntro, below). Null when there is no opening (in a browser, unless ?intro).
+const INTRO = window.__intro || null;
+
 // Whether "Browser tab / system audio" can work here. In the desktop app it is "System audio": everything the
 // computer plays, which only Windows lets an app take.
 function canCaptureDisplay () {
@@ -961,6 +966,45 @@ const splatShader = compileShader(gl.FRAGMENT_SHADER, `
     }
 `);
 
+// The opening's logo, poured into the dye: a picture the shape of the screen, its colour added where it is opaque.
+const pourShader = compileShader(gl.FRAGMENT_SHADER, `
+    precision highp float;
+    precision highp sampler2D;
+
+    varying vec2 vUv;
+    uniform sampler2D uTarget;
+    uniform sampler2D uImage;
+    uniform float gain;
+
+    void main () {
+        vec4 ink = texture2D(uImage, vUv);
+        gl_FragColor = vec4(texture2D(uTarget, vUv).rgb + gain * ink.rgb * ink.a, 1.0);
+    }
+`);
+
+// A whirlpool, counter-clockwise, added to the velocity: a Lamb–Oseen vortex, which turns like a wheel inside its
+// core and ever slower (its speed falling as 1 / distance) outside it, so that what is wide is wound into a spiral.
+// core: in screen heights; spin: the speed it adds inside the core per screen height from the middle.
+const whirlShader = compileShader(gl.FRAGMENT_SHADER, `
+    precision highp float;
+    precision highp sampler2D;
+
+    varying vec2 vUv;
+    uniform sampler2D uTarget;
+    uniform float aspectRatio;
+    uniform vec2 point;
+    uniform float core;
+    uniform float spin;
+
+    void main () {
+        vec2 p = vUv - point;
+        p.x *= aspectRatio;
+        float r2 = dot(p, p) + 1e-6, c2 = core * core;
+        vec2 v = vec2(-p.y, p.x) * spin * (c2 / r2) * (1.0 - exp(-r2 / c2));
+        gl_FragColor = vec4(texture2D(uTarget, vUv).xy + v, 0.0, 1.0);
+    }
+`);
+
 // Draws a whole raindrop-ripple ring in ONE pass: a gaussian annulus of dye,
 // or (velocityPass=1) a radial outward push along that annulus. Replaces the
 // 20–48 individual splats (40–96 fullscreen blits) a JS-loop ring needed.
@@ -1287,6 +1331,8 @@ const bloomFinalProgram      = new Program(baseVertexShader, bloomFinalShader);
 const sunraysMaskProgram     = new Program(baseVertexShader, sunraysMaskShader);
 const sunraysProgram         = new Program(baseVertexShader, sunraysShader);
 const splatProgram           = new Program(baseVertexShader, splatShader);
+const pourProgram            = new Program(baseVertexShader, pourShader);
+const whirlProgram           = new Program(baseVertexShader, whirlShader);
 const ringProgram            = new Program(baseVertexShader, ringSplatShader);
 const stampPrograms          = stampShaders.map(shader => new Program(baseVertexShader, shader));
 const stampsLinked           = stampPrograms.every(p => gl.getProgramParameter(p.program, gl.LINK_STATUS));
@@ -1515,19 +1561,26 @@ let waterDisplay = null;    // whether the display shader links with the water i
 
 updateKeywords();
 initFramebuffers();
-multipleSplats(parseInt(Math.random() * 20) + 5);
+if (!INTRO) multipleSplats(parseInt(Math.random() * 20) + 5);     // with the opening, the logo is the first dye
 
 let lastUpdateTime = Date.now();
 let colorUpdateTimer = 0.0;
 let rigCurl = 0;            // extra vorticity a choreographed mode asks for this frame (see RIGS); read by step()
 let lastStepDt = 0;         // the time step the dye last faded by, 0 while paused: lets a rig take back what it drew a frame ago
+let introWhirl = null;      // the whirlpool that winds the opening's logo in, while it turns (see pourIntro)
+let introKeep = 1;          // the dye fades by this much of DENSITY_DISSIPATION: less while the logo is wound in
 update();
 
 function update () {
     const dt = calcDeltaTime();
     if (resizeCanvas())
         initFramebuffers();
+    if (INTRO && INTRO.hold && !INTRO.poured) {        // the opening covers the screen: nothing to show yet
+        requestAnimationFrame(update);
+        return;
+    }
     applyInputs();
+    if (introWhirl) turnIntroWhirl(dt);
     if (!config.PAUSED)
         step(dt);
     lastStepDt = config.PAUSED ? 0 : dt;
@@ -1558,7 +1611,7 @@ function applyInputs () {
     if (splatStack.length > 0)
         multipleSplats(splatStack.pop());
 
-    if (window.__audio && window.__audio.ready) {
+    if (window.__audio && window.__audio.ready && !(INTRO && INTRO.hold)) {
         applyAudioInputs(window.__audio);
     }
 }
@@ -1623,7 +1676,7 @@ function step (dt) {
         gl.uniform2f(advectionProgram.uniforms.dyeTexelSize, dye.texelSizeX, dye.texelSizeY);
     gl.uniform1i(advectionProgram.uniforms.uVelocity, velocity.read.attach(0));
     gl.uniform1i(advectionProgram.uniforms.uSource, dye.read.attach(1));
-    gl.uniform1f(advectionProgram.uniforms.dissipation, config.DENSITY_DISSIPATION);
+    gl.uniform1f(advectionProgram.uniforms.dissipation, config.DENSITY_DISSIPATION * introKeep);
     blit(dye.write);
     dye.swap();
 
@@ -1986,6 +2039,61 @@ function splatPush (x, y, dx, dy, radius) {
     gl.uniform2f(splatProgram.uniforms.point, x, y);
     gl.uniform3f(splatProgram.uniforms.color, dx, dy, 0.0);
     gl.uniform1f(splatProgram.uniforms.radius, radius);
+    blit(velocity.write);
+    velocity.swap();
+}
+
+// The opening hands its logo over (see intro.js): `image`, a canvas the shape of the screen with the logo where it
+// was shown, in its colours, is added to the dye, and a whirlpool at (x, y) (fractions of the screen from its top
+// left) winds it in, while the dye fades slower than the mode has it. core: the whirlpool's core, in screen heights;
+// spin: how fast the core turns, in turns a second.
+const INTRO_WHIRL = {
+    up: [0.15, 0.8],            // seconds after the pour: it starts to turn, and turns at full speed,
+    hold: 1.2, off: 1.9,        // is kept turning until then, and let go of by then
+    keep: [0.08, 1.0, 2.4],     // the dye fades at this much of the mode's rate, from then back to all of it by then
+};
+function pourIntro (image, { x = 0.5, y = 0.5, core = 0.3, spin = 1, gain = 1 } = {}) {
+    const texture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.disable(gl.BLEND);
+    pourProgram.bind();
+    gl.uniform1i(pourProgram.uniforms.uTarget, dye.read.attach(0));
+    gl.uniform1i(pourProgram.uniforms.uImage, 1);
+    gl.uniform1f(pourProgram.uniforms.gain, gain);
+    blit(dye.write);
+    dye.swap();
+    gl.deleteTexture(texture);
+    introWhirl = { x, y: 1 - y, core, spin, t: 0 };
+    introKeep = INTRO_WHIRL.keep[0];
+}
+if (INTRO) INTRO.pour = pourIntro;
+
+// One frame of the whirlpool. Its speed follows an envelope (spun up gently over `up`, kept until `hold`, let go of by
+// `off`): each frame adds what the envelope rose by, and what the velocity's own fading (VELOCITY_DISSIPATION) took;
+// while it falls, the fluid is left to slow down by itself.
+function turnIntroWhirl (dt) {
+    const w = introWhirl, W = INTRO_WHIRL, ease = (a, b, x) => { const u = clamp01((x - a) / (b - a)); return u * u * (3 - 2 * u); };
+    const speed = x => ease(W.up[0], W.up[1], x) * (1 - ease(W.hold, W.off, x));
+    const before = speed(w.t);
+    w.t += dt;
+    introKeep = W.keep[0] + (1 - W.keep[0]) * ease(W.keep[1], W.keep[2], w.t);
+    if (w.t >= Math.max(W.off, W.keep[2])) { introWhirl = null; introKeep = 1; return; }
+    const now = speed(w.t), push = Math.max(0, now - before) + config.VELOCITY_DISSIPATION * dt * now;
+    if (push <= 0) return;
+    whirlProgram.bind();
+    gl.uniform1i(whirlProgram.uniforms.uTarget, velocity.read.attach(0));
+    gl.uniform1f(whirlProgram.uniforms.aspectRatio, canvas.width / canvas.height);
+    gl.uniform2f(whirlProgram.uniforms.point, w.x, w.y);
+    gl.uniform1f(whirlProgram.uniforms.core, w.core);
+    gl.uniform1f(whirlProgram.uniforms.spin, 2 * Math.PI * w.spin * velocity.height * push);    // velocity: in cells a second
     blit(velocity.write);
     velocity.swap();
 }
@@ -4323,7 +4431,7 @@ function ripple (list, x, y, amp, reach, life, thick, glow, wake, hue, delay = 0
 }
 
 function runRipples (c, list) {
-    const kept = 1 / (1 + config.DENSITY_DISSIPATION * lastStepDt);     // what is left of last frame's dye
+    const kept = 1 / (1 + config.DENSITY_DISSIPATION * introKeep * lastStepDt);     // what is left of last frame's dye
     for (let i = list.length - 1; i >= 0; i--) {
         const p = list[i];
         p.age += c.dt;
@@ -7294,6 +7402,6 @@ window.addEventListener('DOMContentLoaded', () => {
 const __origApplyInputs = applyInputs;
 applyInputs = function () {
     if (window.__audio) window.__audio.tick();
-    autoplayTick();
+    if (!(INTRO && INTRO.hold)) autoplayTick();
     __origApplyInputs();
 };
