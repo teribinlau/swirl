@@ -41,6 +41,7 @@ module.exports = {
         icon: 'build/icon.ico',
     },
     nsis: {
+        buildUniversalInstaller: false,   // one installer per architecture, not one with both in it
         oneClick: true,
         perMachine: false,
         artifactName: 'SWIRL-Setup-${version}-${arch}.${ext}',
