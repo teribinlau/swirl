@@ -20,12 +20,15 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
 (async () => {
     fs.mkdirSync(OUT, { recursive: true });
     // SWIRL_EXE=<the packaged app's executable> tests a build instead of the source
+    // (CI machines have no screen anyone looks at: Windows would think the window is covered and stop drawing it)
     const flags = ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist',
+                   '--disable-features=CalculateNativeWinOcclusion', '--disable-backgrounding-occluded-windows',
                    ...(process.platform === 'linux' ? ['--no-sandbox'] : [])];
     const exe = process.env.SWIRL_EXE;
     if (exe) console.log(`--    testing the build   ${exe}`);
     const app = await electron.launch(exe ? { executablePath: exe, args: flags, timeout: 60000 } : { args: [path.join(__dirname, '..'), ...flags], timeout: 60000 });
     const page = await app.firstWindow();
+    page.setDefaultTimeout(90000);
     const errors = [], remote = [];
     page.on('pageerror', e => errors.push(e.message));
     page.on('request', r => { if (/^https?:/.test(r.url())) remote.push(r.url()); });
@@ -41,8 +44,13 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
     check('JetBrains Mono comes with the app', await page.evaluate(() => document.fonts.check('500 13px "JetBrains Mono"') && [...document.fonts].some(f => f.family.includes('JetBrains Mono') && f.status === 'loaded')));
 
     // ---- "System audio": only on Windows
-    const display = await page.evaluate(() => { const b = document.querySelector('.src-btn[data-source="display"]'); return { disabled: b.disabled, name: b.querySelector('.src-name').textContent, hint: b.querySelector('.src-hint').textContent }; });
-    check('"System audio" is offered exactly where it works', display.disabled === !(process.platform === 'win32'), `${display.name} — ${display.hint}${display.disabled ? ' (disabled)' : ''}`);
+    // (the source buttons are all off for a moment while the microphone starts; "off for good" is what tells)
+    const display = await page.evaluate(() => {
+        const b = document.querySelector('.src-btn[data-source="display"]'), m = [...document.querySelectorAll('.mixer-add-btn')].find(x => /System|系统/.test(x.textContent));
+        return { off: b.dataset.permaDisabled === '1', mixerOff: m ? m.disabled : null, name: b.querySelector('.src-name').textContent, hint: b.querySelector('.src-hint').textContent };
+    });
+    const want = process.platform !== 'win32';
+    check('"System audio" is offered exactly where it works', display.off === want && display.mixerOff === want, `${display.name} — ${display.hint}${display.off ? ' (off)' : ''}; in the mixer: ${display.mixerOff ? 'off' : 'on'}`);
 
     // ---- the microphone (the page starts it by itself; the source chooser is the fallback), and the fluid
     const live = () => page.waitForFunction(() => window.__audio && window.__audio.ready && window.__audio.sources.length > 0, null, { timeout: 15000 }).then(() => true, () => false);

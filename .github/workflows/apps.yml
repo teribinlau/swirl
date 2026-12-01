@@ -77,7 +77,7 @@ jobs:
           f="$RUNNER_TEMP/job.log"; [ -f "$f" ] || exit 0
           msg=$(tail -n 60 "$f" | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{printf "%s%%0A", $0}')
           echo "::error title=End of the log::$msg"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: desktop-${{ matrix.target }}
           path: |
@@ -132,7 +132,7 @@ jobs:
           f="$RUNNER_TEMP/job.log"; [ -f "$f" ] || exit 0
           msg=$(tail -n 60 "$f" | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{printf "%s%%0A", $0}')
           echo "::error title=End of the log::$msg"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: android
           path: mobile/dist/*.apk
@@ -175,7 +175,7 @@ jobs:
           f="$RUNNER_TEMP/job.log"; [ -f "$f" ] || exit 0
           msg=$(tail -n 60 "$f" | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{printf "%s%%0A", $0}')
           echo "::error title=End of the log::$msg"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: ios
           path: mobile/dist/*.ipa
@@ -187,7 +187,7 @@ jobs:
     if: ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           path: out
           merge-multiple: true
@@ -196,11 +196,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          rm -f out/*.png
-          ls -la out
+          # the installers, wherever in the artifacts they are (the screenshots of the smoke tests stay out)
+          mkdir -p installers
+          find out -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.AppImage' -o -name '*.apk' -o -name '*.ipa' \) -exec cp {} installers/ \;
+          ls -la installers
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             tag="${GITHUB_REF#refs/tags/}"
-            gh release create "$tag" out/* --repo "$REPO" --draft --title "SWIRL $tag" \
+            gh release create "$tag" installers/* --repo "$REPO" --draft --title "SWIRL $tag" \
               --notes "Installers for macOS, Windows, Linux and Android, and an unsigned iOS build. First launch of unsigned builds: see app/README.md and mobile/README.md."
           else
             tag=app-preview
@@ -211,5 +213,5 @@ jobs:
             else
               gh release create "$tag" --repo "$REPO" --draft --prerelease --title "App preview (not published)" --notes "$note"
             fi
-            gh release upload "$tag" out/* --repo "$REPO" --clobber
+            gh release upload "$tag" installers/* --repo "$REPO" --clobber
           fi
