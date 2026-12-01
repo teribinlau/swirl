@@ -32,18 +32,18 @@ fi
 # is there a release for this tag already, and is it out?
 draft=$(gh release view "$tag" --repo "$REPO" --json isDraft -q .isDraft 2>/dev/null || echo none)
 if [ "$draft" = false ]; then
-    if [ "$kind" = main ]; then
-        echo "::notice::$tag is published already, so there is nothing to draft. For a new release, raise the version in app/package.json and mobile/package.json."
-        exit 0
-    fi
-    echo "::error::$tag is published already"
-    exit 1
+    case "$kind" in
+        main)    echo "::notice::$tag is published already, so there is nothing to draft. For a new release, raise the version in app/package.json and mobile/package.json." ;;
+        preview) echo "::warning::the preview release (app-preview) has been published, so it is left as it is. Turn it back into a draft (Releases → app-preview → Edit → Save as draft) for previews to go there again." ;;
+        tag)     echo "::error::$tag is published already"; exit 1 ;;
+    esac
+    exit 0
 fi
 
 if [ "$kind" = preview ]; then
-    title="App preview (not published)"
+    title="Preview build — do not publish"
     if [ -n "${PR:-}" ]; then from="pull request #$PR"; else from="$GITHUB_REF_NAME"; fi
-    printf 'Built by CI from %s at %s. Not published: a draft for trying the apps; delete it whenever you like.\n' "$from" "${HEAD_SHA::7}" > notes.md
+    printf 'Built by CI from %s at %s, for trying the apps before they are merged. Do not publish this one: the release to publish is the draft "SWIRL v%s". Delete this draft whenever you like.\n' "$from" "${HEAD_SHA::7}" "$version" > notes.md
 else
     title="SWIRL $tag"
     row () { local f; f=$( (cd installers && ls -1 $2 2>/dev/null) | head -n 1 || true ); [ -z "$f" ] || echo "| $1 | \`$f\` |"; }

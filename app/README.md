@@ -41,12 +41,14 @@ bundled one (`scripts/web.js`, shared with the mobile app). Change the site in `
 The installers for every system are built by GitHub Actions (`.github/workflows/apps.yml`, with
 `.github/scripts/draft-release.sh` deciding where they go):
 
-- a pull request that touches the apps: a draft release called `app-preview`, for trying them
+- a pull request that touches the apps: a draft release called `app-preview` ("Preview build — do not publish"),
+  for trying them
 - a merge into `main` that touches them, or a manual run (Actions → Apps → Run workflow): the draft release
   `v<version>`, with the version from `package.json`. Check it on GitHub's Releases page and click Publish: that
   releases it and creates the tag. Once a version is published, later merges leave it alone; for the next release,
   raise `version` here and in `mobile/package.json` (they must match)
-- a tag `v<version>` pushed by hand works too
+- a tag `v<version>` pushed by hand works too. (The tag that publishing a release creates starts the workflow
+  again; it sees the release is out and builds nothing.)
 
 ## Opening an unsigned build
 
