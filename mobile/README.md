@@ -1,7 +1,9 @@
 # SWIRL mobile app
 
 The site in `../public`, as an app for Android and iOS (Capacitor). It runs the page from inside itself (offline,
-with its font bundled), full screen, and keeps the screen on while it is open.
+with its font bundled), full screen, and keeps the screen on while it is open. It opens with the lab's logo, poured
+into the fluid at the end (`../public/intro.js`, which knows it is in the app from Capacitor's `isNativePlatform()`;
+a tap skips it).
 
 What a phone's web view can and cannot do:
 

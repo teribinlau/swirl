@@ -2,6 +2,7 @@
 // (SWIRL_EXE=<its executable> node test/smoke.js). It starts the app as a user would,
 // with Chromium's fake microphone, and checks that:
 //   - the page comes from inside the app and asks the network for nothing (its font is bundled)
+//   - the opening plays over the page, pours the logo into the fluid and gets out of the way
 //   - the page knows it is in the app, and "System audio" is offered only where it works (Windows)
 //   - the microphone starts by itself and the fluid is drawn
 //   - MIDI is allowed (whether there is a MIDI system to open is up to the machine)
@@ -42,6 +43,17 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
     check('window title', (await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())) === 'SWIRL');
     await page.evaluate(() => document.fonts.ready);
     check('JetBrains Mono comes with the app', await page.evaluate(() => document.fonts.check('500 13px "JetBrains Mono"') && [...document.fonts].some(f => f.family.includes('JetBrains Mono') && f.status === 'loaded')));
+
+    // ---- the opening (public/intro.js): the lab's logo covers the page, is poured into the fluid, and gets out of the way
+    const opening = await page.evaluate(() => window.__intro && { poured: window.__intro.poured, covered: getComputedStyle(document.querySelector('.ui')).opacity === '0' });
+    check('the opening plays when the app starts', !!opening && (opening.poured || opening.covered), JSON.stringify(opening));
+    const since = Date.now();
+    const over = await page.waitForFunction(() => window.__intro && window.__intro.done, null, { timeout: 30000 }).then(() => true, () => false);
+    const after = await page.evaluate(() => window.__intro && { played: window.__intro.played, poured: window.__intro.poured, hold: window.__intro.hold,
+        calm: matchMedia('(prefers-reduced-motion: reduce)').matches, layer: !!document.querySelector('.intro-layer'),
+        hiding: ['intro', 'intro-cover'].filter(c => document.documentElement.classList.contains(c)) });
+    check('... pours the logo into the fluid and hands over', over && !!after && after.played && (after.poured || after.calm) && !after.hold && !after.layer && !after.hiding.length,
+        `over after ${((Date.now() - since) / 1000).toFixed(1)} s: ${JSON.stringify(after)}`);
 
     // ---- "System audio": only on Windows
     // (the source buttons are all off for a moment while the microphone starts; "off for good" is what tells)

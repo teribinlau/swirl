@@ -91,9 +91,15 @@ Then open `http://localhost:8765` and grant microphone access on first visit.
 ## Apps
 
 The same site as an app: `app/` for macOS, Windows and Linux (Electron), `mobile/` for Android and iOS
-(Capacitor). Both run the page from inside themselves, so they work offline. The desktop app also takes system audio
-on Windows, keeps the display awake and makes Present full screen; the mobile app runs full screen and keeps the
-screen on. See `app/README.md` and `mobile/README.md`.
+(Capacitor). Both run the page from inside themselves, so they work offline, and open with the lab's logo (below).
+The desktop app also takes system audio on Windows, keeps the display awake and makes Present full screen; the mobile
+app runs full screen and keeps the screen on. See `app/README.md` and `mobile/README.md`.
+
+The opening (`public/intro.js`, about four and a half seconds): sparks wind in from a whirlpool and settle into the
+logo of ilili lab (`public/ilililab.svg`), a band of colour runs across it, 一粒粒 / 实验室 come up a character at a
+time, and then the logo is poured into the fluid as ink and wound into a whirlpool before the music takes over. It
+plays only in the apps; add `?intro` to the site's address to see it in a browser. A key, a click or a tap skips to
+the pour; with reduced motion asked for, the logo only fades in and out.
 
 GitHub Actions (`.github/workflows/apps.yml`) builds the installers on each system. Whenever a merge into `main`
 touches the apps, they land in a draft release `v<version>` (the version in `app/package.json`); publishing that
@@ -114,6 +120,7 @@ draft on GitHub releases them and creates the tag. A manual run (Actions → App
   is served publicly
   - `index.html` — UI, styling (opencode design tokens), SVG displacement filter defs
   - `script.js` — Fluid engine + audio analyser + panel + filter pipeline
+  - `intro.js`, `ilililab.svg` — the apps' opening, and the logo it draws
   - `LDR_LLL1_0.png` — blue-noise texture that dithers the bloom pass
 - `wrangler.jsonc` — Cloudflare Workers config; serves `public/` as static assets
 - `DESIGN.md` — Reference design system spec (opencode.ai)
