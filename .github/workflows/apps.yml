@@ -31,8 +31,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Publishing the draft release v<version> creates its tag, and the tag starts this workflow again: there is nothing
+  # left to build then, the installers are in the release already.
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          build=true
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+            if [ "$(gh release view "$tag" --repo "$REPO" --json isDraft -q .isDraft 2>/dev/null)" = false ]; then
+              echo "::notice::$tag came from publishing its release, which holds the installers: nothing to build"
+              build=false
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
   desktop:
     name: Desktop (${{ matrix.target }})
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -111,6 +136,8 @@ jobs:
 
   android:
     name: Android
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -162,6 +189,8 @@ jobs:
 
   ios:
     name: iOS
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: macos-latest
     defaults:
       run:
