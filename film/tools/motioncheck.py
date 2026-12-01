@@ -29,6 +29,7 @@ if '--film' in sys.argv and sys.argv[sys.argv.index('--film') + 1] == '3':
     known |= set(range(B(24) + 722, B(24) + 732))                  # the tooltip comes up
     known |= set(range(B(24) + 856, B(24) + 896))                  # the panel scrolls to its end
     known |= set(range(B(31) + 716, B(31) + 721))                  # the flash
+    known |= set(range(B(11) + 90, B(11) + 95))                    # step 2: Smoke answers a kick with a burst of plumes
 # frozen: consecutive frames identical while the picture is not black
 bright = a.mean(axis=(1, 2))
 frozen = [i + 1 for i in range(n - 1) if d[i] < 0.02 and bright[i] > 4]
