@@ -53,7 +53,12 @@ jobs:
       - name: Smoke test (from source)
         run: ${{ matrix.target == 'linux' && 'xvfb-run -a ' || '' }}npm test 2>&1 | tee -a "$RUNNER_TEMP/job.log"
       - name: Package
-        run: npm run dist:${{ matrix.target }} 2>&1 | tee -a "$RUNNER_TEMP/job.log"
+        run: |
+          # a secret that is not there arrives as an empty variable, which electron-builder would take for a certificate
+          [ -n "$CSC_LINK" ] || unset CSC_LINK CSC_KEY_PASSWORD
+          [ -n "$WIN_CSC_LINK" ] || unset WIN_CSC_LINK WIN_CSC_KEY_PASSWORD
+          [ -n "$APPLE_ID" ] || unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+          npm run dist:${{ matrix.target }} 2>&1 | tee -a "$RUNNER_TEMP/job.log"
         # the certificates are given to tag builds only; a pull request's build is signed ad hoc (electron-builder
         # skips signing in pull requests altogether unless CSC_FOR_PULL_REQUEST is set)
         env:
