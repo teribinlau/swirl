@@ -12,17 +12,19 @@ music and the fluid responds in colour, intensity and rhythm.
 - **Rhythm analysis** — a second, unsmoothed analyser tells kick, snare, notes
   and hats apart, sizes every hit and spots the drop after a breakdown. Every
   mode but Flow is choreographed from those events
-- **11 mode presets** — each a complete scene (physics + trajectory + palette +
+- **12 mode presets** — each a complete scene (physics + trajectory + palette +
   brightness): Flow (each band of the sound stirs in its own colour; the first
   screen) · Smoke (fog cannons fired by the drums) · Ink (brush strokes written
   on the beat) · Rainbow (a rainbow on the kick, a prism on the snare) · Aqua (jellyfish
   that swim on the kick) · Blink (drops falling into a pond on the beat) · Vortex (a
   whirlpool that winds in a new arm on every kick) · Kaleido (a mandala drawn
   ring by ring) · Comet (a meteor shower) · Pulse (rings out on the kick, in on
-  the snare) · Mix (two or three of them at once, each in its own colours)
-- **15 trajectories**: Random (a different effect every two bars, switched on
+  the snare) · Bounce (drops leaping out of a ring of liquid, each at its own
+  pace and for its own notes) · Mix (two or three of them at once, each in its
+  own colours)
+- **16 trajectories**: Random (a different effect every two bars, switched on
   the beat) · Mix · Anchors · Lissajous · Orbit · Sine wave · Smoke · Ink ·
-  Rainbow · Aqua · Blink · Vortex · Kaleido · Comet · Pulse
+  Rainbow · Aqua · Blink · Vortex · Kaleido · Comet · Pulse · Bounce
 - **Autoplay** — changes the whole scene (mode, filter, material, composition)
   on the beat, every four bars and at every drop; picking a tab by hand takes
   over again. It never picks Paper, which turns the whole screen light
