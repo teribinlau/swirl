@@ -173,8 +173,18 @@
             gap: 0;
         }
 
+        /* Composition tab bar — fourth row: how the picture is laid out (config.COMPOSITION) */
+        .compositions {
+            position: absolute;
+            top: 112px;
+            right: 28px;
+            display: flex;
+            gap: 0;
+        }
+
         .filters button,
-        .materials button {
+        .materials button,
+        .compositions button {
             background: none;
             border: none;
             border-bottom: 2px solid transparent;
@@ -188,9 +198,11 @@
             transition: color 0.15s ease, border-color 0.15s ease;
         }
         .filters button:hover,
-        .materials button:hover { color: var(--on-dark); }
+        .materials button:hover,
+        .compositions button:hover { color: var(--on-dark); }
         .filters button.active,
-        .materials button.active {
+        .materials button.active,
+        .compositions button.active {
             color: var(--on-dark);
             border-bottom-color: var(--ash);
         }
@@ -199,7 +211,8 @@
            and bottom off the keyboard focus ring — draw it inside the tab. */
         .modes button:focus-visible,
         .filters button:focus-visible,
-        .materials button:focus-visible { outline-offset: -2px; }
+        .materials button:focus-visible,
+        .compositions button:focus-visible { outline-offset: -2px; }
 
         /* ============================================================
            FILTER OVERLAY — post-processing layer over the fluid canvas
@@ -329,6 +342,43 @@
             -webkit-backdrop-filter: brightness(1.05) saturate(1.12);
         }
 
+        /* ============================================================
+           ON PAPER — with the Paper material the picture is a light sheet:
+           what is written over it turns to ink (and keeps a rim of paper
+           where the picture itself is dark), the grain is dark, and the
+           vignette is the brown edge of an old sheet.
+           ============================================================ */
+        body.on-paper { background-color: #f3ecdc; }
+        body.on-paper .ui {
+            --on-dark: var(--ink);
+            --on-dark-mute: #5a5754;
+            --ash: #5a5754;
+            --success: #1f7a3a;
+            color: var(--ink);
+        }
+        body.on-paper .ui,
+        body.on-paper .ui button {
+            text-shadow: 0 0 2px #f3ecdc, 0 0 2px #f3ecdc, 0 0 4px #f3ecdc, 0 0 4px #f3ecdc,
+                         0 0 7px #f3ecdc, 0 0 7px #f3ecdc, 0 0 12px #f3ecdc, 0 0 12px #f3ecdc;
+        }
+        body.on-paper .filter-overlay[data-filter="GRAIN"] {
+            filter: invert(1);
+            mix-blend-mode: multiply;
+            backdrop-filter: none;
+            -webkit-backdrop-filter: none;
+        }
+        body.on-paper .filter-overlay[data-filter="VIGNETTE"] {
+            background: radial-gradient(
+                ellipse at center,
+                transparent 30%,
+                rgba(134, 96, 48, calc(var(--filter-strength) * 0.003)) 64%,
+                rgba(96, 60, 24, calc(var(--filter-strength) * 0.0075)) 100%
+            );
+            mix-blend-mode: multiply;
+            backdrop-filter: none;
+            -webkit-backdrop-filter: none;
+        }
+
         .footer-left, .footer-center, .mic-status {
             position: absolute;
             bottom: var(--xl);
@@ -411,6 +461,7 @@
         body.presenting .modes,
         body.presenting .filters,
         body.presenting .materials,
+        body.presenting .compositions,
         body.presenting .panel-toggle,
         body.presenting .footer-left,
         body.presenting .footer-center,
@@ -1140,7 +1191,8 @@
             .title          { top:  max(var(--xl), env(safe-area-inset-top)); left: max(28px, env(safe-area-inset-left)); }
             .modes          { top:  max(var(--xl), env(safe-area-inset-top)); right: max(28px, env(safe-area-inset-right)); left: max(96px, calc(env(safe-area-inset-left) + 68px)); }
             .filters        { right: max(28px, env(safe-area-inset-right)); left: max(150px, calc(env(safe-area-inset-left) + 122px)); }
-            .materials      { right: max(28px, env(safe-area-inset-right)); }
+            .materials,
+            .compositions   { right: max(28px, env(safe-area-inset-right)); }
             .panel-toggle   { left: max(28px, env(safe-area-inset-left)); }
             .footer-left    { left: max(28px, env(safe-area-inset-left));   bottom: max(var(--xl), env(safe-area-inset-bottom)); }
             .footer-center  { bottom: max(var(--xl), env(safe-area-inset-bottom)); }
@@ -1150,6 +1202,11 @@
             .autoplay-toggle { right: max(28px, env(safe-area-inset-right)); bottom: max(116px, calc(92px + env(safe-area-inset-bottom))); }
             .surround-toggle { right: max(28px, env(safe-area-inset-right)); bottom: max(144px, calc(120px + env(safe-area-inset-bottom))); }
             .panel          { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
+        }
+
+        /* A phone on its side is too low for four rows on the right: the last goes under the settings toggle. */
+        @media (min-width: 721px) and (max-height: 400px) {
+            .compositions { top: 84px; right: auto; left: 18px; }
         }
 
         /* ============================================================
@@ -1196,7 +1253,9 @@
             .filters button:first-child { margin-left: 0; }
 
             .materials { top: 66px; right: 12px; }
-            .materials button {
+            .compositions { top: 92px; right: 12px; }
+            .materials button,
+            .compositions button {
                 padding: 6px 8px;
                 font-size: 11px;
             }
@@ -1297,7 +1356,8 @@
         <button class="panel-toggle" id="panel-toggle" data-i18n="Settings">Settings</button>
 
         <div class="modes">
-            <button data-mode="SMOKE" class="active" data-i18n="Smoke">Smoke</button>
+            <button data-mode="FLOW" class="active" data-i18n="Flow">Flow</button>
+            <button data-mode="SMOKE" data-i18n="Smoke">Smoke</button>
             <button data-mode="INK" data-i18n="Ink">Ink</button>
             <button data-mode="RAINBOW" data-i18n="Rainbow">Rainbow</button>
             <button data-mode="AQUA" data-i18n="Aqua">Aqua</button>
@@ -1330,6 +1390,13 @@
             <button data-material="DEFAULT" class="active" data-i18n="Classic">Classic</button>
             <button data-material="CHROME" data-i18n="Chrome">Chrome</button>
             <button data-material="OIL" data-i18n="Oil">Oil</button>
+            <button data-material="PAPER" data-i18n="Paper">Paper</button>
+        </div>
+
+        <div class="compositions">
+            <button data-composition="PLAIN" class="active" data-i18n="Plain">Plain</button>
+            <button data-composition="MIRROR" data-i18n="Mirror">Mirror</button>
+            <button data-composition="PUSH" data-i18n="Push in">Push in</button>
         </div>
 
         <div class="footer-left">52&deg;30'N 13&deg;24'E</div>
@@ -1404,6 +1471,6 @@
     <input type="file" id="settings-import-input" accept="application/json,.json" hidden>
 
     <!-- ?v= busts stale caches (iOS Safari + CDN edge) — bump on script changes -->
-    <script src="./script.js?v=18"></script>
+    <script src="./script.js?v=19"></script>
 </body>
 </html>

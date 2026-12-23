@@ -10,11 +10,12 @@ music and the fluid responds in colour, intensity and rhythm.
 - **Microphone-driven splat injection** across 6 log-spaced frequency bands
 - **Onset detection** (spectral flux) triggers bursts on transients / beats
 - **Rhythm analysis** — a second, unsmoothed analyser tells kick, snare, notes
-  and hats apart, sizes every hit and spots the drop after a breakdown. All
-  ten modes are choreographed from those events
-- **11 mode presets** — each a complete scene (physics + trajectory + palette):
-  Smoke (fog cannons fired by the drums) · Ink (brush strokes written on the
-  beat) · Rainbow (a rainbow on the kick, a prism on the snare) · Aqua (jellyfish
+  and hats apart, sizes every hit and spots the drop after a breakdown. Every
+  mode but Flow is choreographed from those events
+- **12 mode presets** — each a complete scene (physics + trajectory + palette +
+  brightness): Flow (each band of the sound stirs in its own colour; the first
+  screen) · Smoke (fog cannons fired by the drums) · Ink (brush strokes written
+  on the beat) · Rainbow (a rainbow on the kick, a prism on the snare) · Aqua (jellyfish
   that swim on the kick) · Blink (drops falling into a pond on the beat) · Vortex (a
   whirlpool that winds in a new arm on every kick) · Kaleido (a mandala drawn
   ring by ring) · Comet (a meteor shower) · Pulse (rings out on the kick, in on
@@ -24,8 +25,9 @@ music and the fluid responds in colour, intensity and rhythm.
 - **16 trajectories**: Random (a different effect every two bars, switched on
   the beat) · Mix · Anchors · Lissajous · Orbit · Sine wave · Smoke · Ink ·
   Rainbow · Aqua · Blink · Vortex · Kaleido · Comet · Pulse · Bounce
-- **Autoplay** — changes the whole scene (mode, filter, material) on the beat,
-  every four bars and at every drop; picking a tab by hand takes over again
+- **Autoplay** — changes the whole scene (mode, filter, material, composition)
+  on the beat, every four bars and at every drop; picking a tab by hand takes
+  over again. It never picks Paper, which turns the whole screen light
 - **Instruments as sources** — besides the microphone, a tab or a file:
   - an **audio interface**, opened with all its inputs; each source listens to
     one input (or all of them), so one interface can carry a drum mic, a piano
@@ -64,8 +66,16 @@ music and the fluid responds in colour, intensity and rhythm.
 - **12 post-processing filters**: CSS (Frost, Dream, Grain, Vignette), SVG
   displacement glass (Ripple, Pebbled, Diamond, Molten) and WebGL shader
   filters (fluted Reeded glass, true Halftone, ASCII, 1-bit Dither)
-- **3 materials** — Classic (glowing pigment), Chrome (liquid metal), Oil
-  (thin-film iridescence); any material stacks with any filter
+- **4 materials** — Classic (glowing pigment), Chrome (liquid metal), Oil
+  (thin-film iridescence), Paper (the same picture as ink on a light sheet,
+  with dark text over it); any material stacks with any filter
+- **3 compositions** — Plain, Mirror (one wedge of the picture folded six times
+  round the centre, turning slowly) and Push in (the whole picture drifts
+  towards you, faster on every kick); any of them stacks with any mode,
+  material and filter
+- **Brightness and highlights** — every mode has its own exposure, and bright
+  colours keep their hue instead of burning out to white; both are sliders in
+  Settings › Effects
 - **3-mode palette system**: Full rainbow / Single hue family / Mono greyscale
 - **Live settings panel** — every parameter is tunable, with tooltips
 - **Persistent settings** — Save as default to localStorage; Copy as JSON
