@@ -1,17 +1,18 @@
 // Smoke test of the app on its own (no film stage): loads ../public in WebGL 2, in WebGL 1 and as
 // a phone in portrait, clicks through every mode with the browser's fake microphone playing, then
-// runs the Random trajectory and autoplay for a few seconds each, then instruments: a fake MIDI drum
+// draws one mode on paper, in the mirrors, in both and pushed in (the paper has to be a light picture,
+// with dark text over it), runs the Random trajectory and autoplay for a few seconds each, then instruments: a fake MIDI drum
 // kit played into Mix with an effect of its own, and the second input of the fake (stereo) microphone
 // as a source; then Surround, with the microphone panned hard to one side and to the other: it must
 // be heard there and the main picture must move into that half of the screen; and reports page
 // errors, shaders that failed to compile or link, and modes that draw nothing.
-//   node tools/appcheck.js [--shots]      --shots keeps a screenshot per mode in out/stills/check_*.png
+//   node tools/appcheck.js [webgl2|webgl1|phone] [--shots]      one of the three only; --shots keeps a screenshot per mode in out/stills/check_*.png
 const { chromium, devices } = require('playwright');
 const { PNG } = require('pngjs');
 const fs = require('fs'), path = require('path');
 const FILM = path.resolve(__dirname, '..');
 const keep = process.argv.includes('--shots');
-const MODES = ['SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE', 'MIX'];
+const MODES = ['FLOW', 'SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE', 'MIX'];
 const CONFIGS = [
     { name: 'webgl2', context: { viewport: { width: 1280, height: 720 } } },
     { name: 'webgl1', context: { viewport: { width: 1280, height: 720 } }, webgl1: true },
@@ -21,7 +22,8 @@ const CONFIGS = [
     const srv = await require('./serve').start();
     const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] });
     let failed = false;
-    for (const cfg of CONFIGS) {
+    const only = process.argv.slice(2).filter(a => CONFIGS.some(c => c.name === a));
+    for (const cfg of only.length ? CONFIGS.filter(c => only.includes(c.name)) : CONFIGS) {
         const context = await browser.newContext({ ...cfg.context, permissions: ['microphone'] });
         await context.addInitScript(() => {
             // a fake Web MIDI drum kit (the browser has no MIDI devices here)
@@ -70,16 +72,35 @@ const CONFIGS = [
                 }
             }
         }
+        // the paper and the compositions, from their tabs, with a mode that leaves most of the screen empty
+        await page.evaluate(() => applyPreset('AQUA'));
+        const brightness = async () => {
+            const { data } = PNG.sync.read(await page.screenshot());
+            let sum = 0; for (let i = 0; i < data.length; i += 4) sum += data[i] + data[i + 1] + data[i + 2];
+            return sum / (data.length / 4 * 3 * 255);
+        };
+        const pick = (row, name) => page.evaluate(([r, n]) => document.querySelector(`.${r}s button[data-${r}="${n}"]`).click(), [row, name]);
+        const looks = [];
+        for (const [material, composition] of [['DEFAULT', 'MIRROR'], ['PAPER', 'MIRROR'], ['PAPER', 'PLAIN'], ['PAPER', 'PUSH'], ['DEFAULT', 'PUSH'], ['DEFAULT', 'PLAIN']]) {
+            await pick('material', material); await pick('composition', composition);
+            await page.waitForTimeout(700);
+            const light = await brightness(), paper = material === 'PAPER';
+            const text = await page.evaluate(() => getComputedStyle(document.querySelector('.modes button.active')).color.match(/\d+/g).slice(0, 3).reduce((a, b) => a + +b, 0) / 765);
+            const ok = paper ? light > 0.5 && text < 0.3 : light > 0.004 && light < 0.5 && text > 0.8;
+            if (!ok) failed = true;
+            looks.push(`${material}+${composition} ${light.toFixed(3)}${ok ? '' : ' (WRONG)'}`);
+        }
+        row.push('looks: ' + looks.join(', '));
         // the Random trajectory, then autoplay, a few seconds each
         await page.evaluate(() => { applyPreset('SMOKE'); currentTrajectory = 'RANDOM'; });
         await page.waitForTimeout(3000);
         const played = await page.evaluate(() => { const S = eval('rigState'); return S && S.layer ? S.layer.name : null; });
         await page.click('#autoplay-toggle');
         await page.waitForTimeout(3000);
-        const auto = await page.evaluate(() => ({ on: eval('AUTOPLAY').on, mode: eval('currentPresetName'), filter: eval('filterState').name, material: eval('config').MATERIAL }));
+        const auto = await page.evaluate(() => ({ on: eval('AUTOPLAY').on, mode: eval('currentPresetName'), filter: eval('filterState').name, material: eval('config').MATERIAL, composition: eval('config').COMPOSITION }));
         await page.click('.modes button[data-mode="INK"]');
         const handedBack = await page.evaluate(() => !eval('AUTOPLAY').on);
-        row.push(`RANDOM -> ${played}`, `autoplay -> ${auto.mode}/${auto.filter}/${auto.material}, tab click stops it: ${handedBack}`);
+        row.push(`RANDOM -> ${played}`, `autoplay -> ${auto.mode}/${auto.filter}/${auto.material}/${auto.composition}, tab click stops it: ${handedBack}`);
         if (!played || !auto.on || !handedBack) failed = true;
         // instruments: a MIDI kit in Mix with an effect of its own; the microphone's second input as a source
         const inst = await page.evaluate(async () => {

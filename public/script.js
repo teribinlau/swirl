@@ -55,9 +55,14 @@ let config = {
     SUNRAYS: false,
     SUNRAYS_RESOLUTION: 196,
     SUNRAYS_WEIGHT: 0.4,
-    MATERIAL: 'DEFAULT',      // how the dye is shaded: 'DEFAULT' | 'CHROME' | 'OIL' (see SURFACES)
+    BRIGHTNESS: 1,            // how bright the dye is shown (see gradeSource); each mode has its own, see PRESETS
+    HIGHLIGHTS: 0.6,          // how far the brightest dye pales towards white
+    MATERIAL: 'DEFAULT',      // how the dye is shaded: 'DEFAULT' | 'CHROME' | 'OIL' (see SURFACES) | 'PAPER' (see finishShaderSource)
     MATERIAL_RELIEF: 5,       // CHROME / OIL: how strongly density tilts the surface
     MATERIAL_TINT: 0.4,       // CHROME / OIL: how much of the dye colour the surface keeps
+    COMPOSITION: 'PLAIN',     // how the picture is laid out: 'PLAIN' | 'MIRROR' | 'PUSH' (see COMPOSITION)
+    COMPOSITION_SPEED: 1,     // how fast the mirrors turn / how fast the picture comes nearer
+    MIRRORS: 6,               // MIRROR: how many times the picture repeats round the middle (each time with its mirror image)
 }
 
 function pointerPrototype () {
@@ -529,6 +534,33 @@ const waterSurfaceSource = `
     }
 `;
 
+// How the light of the picture is put on the screen. Dye adds up without a limit, and a screen stops at
+// 1: cut off there, everything brighter is one flat patch. Here the strongest channel is bent over before
+// it gets there, so a bright part keeps its shape. The weakest keeps its share of it, so the colour stays as
+// pure as it was, and the one between runs ahead (by HOT), so a strong colour gets hot on its way up, the way
+// a flame or a neon tube does: blue turns electric, orange golden. What is far too bright pales towards white.
+// Below KNEE nothing changes but the exposure.
+const gradeSource = `
+    uniform vec2 grade;     // x: exposure (config.BRIGHTNESS), y: how far the brightest dye pales (config.HIGHLIGHTS)
+
+    const float KNEE = 0.45;
+    const float HOT = 0.7;
+
+    vec3 shoulder (vec3 v) {
+        return mix(v, 1.0 - (1.0 - KNEE) * exp((KNEE - v) / (0.85 * (1.0 - KNEE))), step(KNEE, v));
+    }
+
+    vec3 onScreen (vec3 c) {
+        c = max(c, 0.0) * grade.x;
+        float high = max(max(c.r, max(c.g, c.b)), 0.0001), low = min(c.r, min(c.g, c.b));
+        float v = shoulder(vec3(high)).r;
+        vec3 hue = (c - low) / max(high - low, 0.0001);         // 0 for the weakest channel, 1 for the strongest
+        hue = mix(hue, shoulder(hue * high) / v, HOT);
+        vec3 colour = v * mix(vec3(low / high), vec3(1.0), hue);
+        return mix(colour, vec3(v), grade.y * smoothstep(1.0, 4.5, high));
+    }
+`;
+
 const displayShaderSource = `
     precision highp float;
     precision highp sampler2D;
@@ -544,6 +576,8 @@ const displayShaderSource = `
     uniform sampler2D uDithering;
     uniform vec2 ditherScale;
     uniform vec2 texelSize;
+    uniform float gain;     // how strong the dye is shown (dyeGain)
+    ${gradeSource}
 
     vec3 linearToGamma (vec3 color) {
         color = max(color, vec3(0));
@@ -564,7 +598,7 @@ const displayShaderSource = `
         vec2 slope = waterSlope(vUv);
         vec2 bend = slope * waterTexel * waterLook.z;
     #endif
-        vec3 c = texture2D(uTexture, AT(vUv)).rgb;
+        vec3 c = gain * texture2D(uTexture, AT(vUv)).rgb;
 
     #ifdef SHADING
         vec3 lc = texture2D(uTexture, AT(vL)).rgb;
@@ -583,7 +617,7 @@ const displayShaderSource = `
     #endif
 
     #ifdef BLOOM
-        vec3 bloom = texture2D(uBloom, vUv).rgb;
+        vec3 bloom = gain * texture2D(uBloom, vUv).rgb;
     #endif
 
     #ifdef SUNRAYS
@@ -606,6 +640,9 @@ const displayShaderSource = `
         c += waterLight(slope, vUv, c);
     #endif
 
+    #ifndef UNGRADED        // UNGRADED: the light itself, for the paper to turn into ink (see finishShaderSource)
+        c = onScreen(c);
+    #endif
         float a = max(c.r, max(c.g, c.b));
         gl_FragColor = vec4(c, a);
     }
@@ -634,6 +671,7 @@ const surfaceShaderSource = `
     varying vec2 vB;
     uniform sampler2D uTexture;
     uniform float aspectRatio;
+    uniform float gain;     // how thick a unit of dye is
     uniform float relief;
     uniform float tint;
     uniform vec4 surface;   // x: Fresnel F0, y: body gain, z: thin-film amount, w: environment gain
@@ -646,7 +684,7 @@ const surfaceShaderSource = `
     #endif
 
     float thickness (vec3 c) {
-        return max(c.r, max(c.g, c.b));
+        return gain * max(c.r, max(c.g, c.b));
     }
 
     vec3 sky (vec3 r) {
@@ -664,6 +702,7 @@ const surfaceShaderSource = `
     void main () {
         vec3 dye = texture2D(uTexture, vUv).rgb;
         float d = thickness(dye);
+        dye *= gain;
 
         // Sobel gradient over the 8 neighbours: a plain 4-tap difference turns
         // fine turbulence into crinkled foil instead of a liquid surface.
@@ -728,6 +767,9 @@ const SURFACES = {
 //   DITHER   — 1-bit ordered (Bayer 8×8) dithering in chunky pixels
 // amount = filter intensity (1.0 at the default 50), cell = feature size in px.
 // ============================================================
+// PAPER: the same filters over the paper material print in ink, so they go by how much light the sheet has
+// lost: HALFTONE's dots grow with the ink, ASCII's glyphs get heavier with it, DITHER's pixels are ink or not.
+const SHEET = 'vec3(0.953, 0.925, 0.863)';          // the colour of the paper (body.on-paper in index.html)
 const filterShaderSource = `
     precision highp float;
     precision highp sampler2D;
@@ -746,6 +788,19 @@ const filterShaderSource = `
     float brightness (vec3 c) {
         return max(c.r, max(c.g, c.b));
     }
+
+    #ifdef PAPER
+    const vec3 SHEET = ${SHEET};
+    // how much ink is on the paper here, 0..1 ...
+    float inked (vec3 c) {
+        return clamp(1.15 * (0.94 - dot(c, vec3(0.3, 0.59, 0.11)) / dot(SHEET, vec3(0.3, 0.59, 0.11))), 0.0, 1.0);
+    }
+    // ... and which: what it takes from the light, as strong as it gets
+    vec3 pureInk (vec3 c) {
+        vec3 taken = -log(clamp(c / SHEET, 0.02, 1.0));
+        return SHEET * exp(-2.6 * taken / max(brightness(taken), 0.05));
+    }
+    #endif
 
     #ifdef DITHER
     float bayer2 (vec2 a) { a = floor(a); return fract(a.x / 2.0 + a.y * a.y * 0.75); }
@@ -782,12 +837,20 @@ const filterShaderSource = `
         vec2 f = fract(g) - 0.5;
         vec2 centre = (floor(g) + 0.5) * cell;
         vec3 c = texture2D(uScene, vec2(CA * centre.x - SA * centre.y, SA * centre.x + CA * centre.y) / resolution).rgb;
+    #ifdef PAPER
+        float v = inked(c);
+    #else
         float v = brightness(c);
+    #endif
         float radius = sqrt(v) * (0.30 + 0.32 * amount);              // dot size follows brightness
         float edge = 0.9 / cell;
         float disc = (1.0 - smoothstep(radius - edge, radius + edge, length(f))) * smoothstep(0.0, 0.03, v);
+    #ifdef PAPER
+        gl_FragColor = vec4(mix(SHEET, pureInk(c), disc), 1.0);
+    #else
         vec3 ink = mix(c / max(v, 0.0001), vec3(1.0), 0.12) * (0.75 + 0.35 * v);
         gl_FragColor = vec4(ink * disc, 1.0);
+    #endif
     #endif
 
     #ifdef ASCII
@@ -799,24 +862,37 @@ const filterShaderSource = `
         vec2 q = 0.25 * size / resolution;
         vec3 c = 0.25 * (texture2D(uScene, centre + q).rgb + texture2D(uScene, centre - q).rgb
                        + texture2D(uScene, centre + vec2(q.x, -q.y)).rgb + texture2D(uScene, centre + vec2(-q.x, q.y)).rgb);
+    #ifdef PAPER
+        float v = inked(c);
+    #else
         float v = brightness(c);
+    #endif
         // a dark cell stays blank, so the ground stays black; the rest climb the ramp from the lightest glyph
         float t = clamp((v - 0.07) / 0.93, 0.0, 0.999);
         float index = v < 0.07 ? 0.0 : 1.0 + floor(pow(t, 1.6) * (glyphCount - 1.0));
         float glyph = texture2D(uGlyphs, vec2((index + cuv.x) / glyphCount, cuv.y)).r;
         // the glyph takes the colour of its cell at full saturation, lifted so that dim cells still show their hue;
         // the intensity knob fades it towards cream below the default (50 = all colour, 0 = cream on black)
+    #ifdef PAPER
+        gl_FragColor = vec4(mix(SHEET, mix(INK, pureInk(c), clamp(amount, 0.0, 1.0)), glyph), 1.0);
+    #else
         vec3 tinted = c / max(v, 0.0001) * (0.6 + 0.5 * v);
         gl_FragColor = vec4(mix(CREAM, tinted, clamp(amount, 0.0, 1.0)) * glyph, 1.0);
+    #endif
     #endif
 
     #ifdef DITHER
         vec2 id = floor(vUv * resolution / cell);
         vec3 c = texture2D(uScene, (id + 0.5) * cell / resolution).rgb;
+    #ifdef PAPER
+        float on = step(bayer8(id) + 0.0078125, inked(c));
+        gl_FragColor = vec4(mix(SHEET, mix(INK, pureInk(c), clamp(amount * 0.5, 0.0, 1.0)), on), 1.0);
+    #else
         float v = brightness(c);
         float on = step(bayer8(id) + 0.0078125, v);
         vec3 lit = mix(CREAM, mix(CREAM, c / max(v, 0.0001), 0.85), clamp(amount * 0.5, 0.0, 1.0));
         gl_FragColor = vec4(mix(INK, lit, on), 1.0);
+    #endif
     #endif
     }
 `;
@@ -828,6 +904,165 @@ const SHADER_FILTERS = {
     ASCII:    { keyword: 'ASCII',    size: 8,  step: 0.24 },   // glyph height  8..32, 20
     DITHER:   { keyword: 'DITHER',   size: 1,  step: 0.04 },   // pixel size    1..5,   3
 };
+
+// ============================================================
+// THE LAST STEP (drawFinish)
+// What is done to the picture as a whole, whatever mode, material or effect drew it. renderScene()
+// draws into an off-screen target then, this pass puts it on the screen, and a shader filter comes after.
+//   MIRROR — config.COMPOSITION: the picture is seen through a kaleidoscope, mirrors standing round the
+//            middle of the screen. Beyond its edge the picture goes on as its own mirror image.
+//   PAPER  — config.MATERIAL: the picture's light is taken as ink on a sheet of xuan paper, the more light
+//            the more ink. Ink takes away the light its colour lacks, so a blue dye writes in blue. It creeps
+//            along the fibres, gathers where a wet edge dries, and the faintest wash breaks up on the grain.
+//            The sheet itself lies still: it is drawn once (sheetShaderSource), and the mirrors stand under it.
+// ============================================================
+const finishShaderSource = `
+    precision highp float;
+    precision highp sampler2D;
+
+    varying vec2 vUv;
+    uniform sampler2D uPicture;
+    uniform float aspectRatio;
+
+    #ifdef MIRROR
+    uniform vec3 mirror;    // x: the angle between two mirrors, y: how far they have turned, z: the direction in the picture they show
+    vec2 place (vec2 uv) {
+        vec2 p = (uv - 0.5) * vec2(aspectRatio, 1.0);
+        float a = mod(atan(p.y, p.x + 0.000001) - mirror.y, 2.0 * mirror.x);
+        a = abs(a - mirror.x) + mirror.z;
+        p = length(p) * vec2(cos(a), sin(a)) / vec2(aspectRatio, 1.0) + 0.5;
+        return 1.0 - abs(1.0 - mod(p, 2.0));
+    }
+    #else
+    #define place(uv) (uv)
+    #endif
+
+    #ifdef PAPER
+    uniform sampler2D uSheet;       // r: how readily the paper takes ink here, g: how light it is, ba: where along the fibres the ink came from
+    uniform vec2 dot720;            // 1/720 of the screen's height, in screen fractions: the paper's unit
+    uniform float ink;              // how much ink a unit of light is
+
+    const vec3 SHEET = ${SHEET};
+
+    float brightest (vec3 c) { return max(c.r, max(c.g, c.b)); }
+    float inkAt (vec2 uv) { return ink * max(brightest(texture2D(uPicture, place(uv)).rgb), 0.0); }
+    #endif
+
+    void main () {
+    #ifdef PAPER
+        vec4 sheet = texture2D(uSheet, vUv);
+        vec2 uv = vUv + (sheet.ba - 0.47) * 3.5 * dot720, e = 2.2 * dot720;
+        vec3 c = ink * max(texture2D(uPicture, place(uv)).rgb, 0.0);
+        float m = brightest(c);
+        float around = 0.25 * (inkAt(uv + vec2(e.x, 0.0)) + inkAt(uv - vec2(e.x, 0.0)) + inkAt(uv + vec2(0.0, e.y)) + inkAt(uv - vec2(0.0, e.y)));
+        float rim = clamp((m - around) / (m + 0.06), 0.0, 1.0);
+        float d = m * (0.72 + 0.56 * sheet.r) * (1.0 + 2.6 * rim);
+        d = 1.9 * (1.0 - exp(-1.25 * d));                               // the paper is full at some point
+        d *= smoothstep(0.0, 0.10, m - 0.03 * sheet.r);
+        vec3 hue = c / max(m, 0.0001);
+        float grey = min(hue.r, min(hue.g, hue.b));
+        vec3 taken = mix((1.0 - hue) * 1.25 + 0.16, vec3(1.32, 1.28, 1.18), grey);      // colourless light is black ink, a little warm
+        gl_FragColor = vec4(SHEET * (0.965 + 0.05 * sheet.g) * (0.985 + 0.03 * sheet.r) * exp(-1.45 * d * taken), 1.0);
+    #else
+        gl_FragColor = vec4(texture2D(uPicture, place(vUv)).rgb, 1.0);
+    #endif
+    }
+`;
+
+const sheetShaderSource = `
+    precision highp float;
+    precision highp sampler2D;
+
+    varying vec2 vUv;
+    uniform vec2 size;      // of the sheet, in 1/720 of its height
+
+    float hash (vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+    float noise (vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+    }
+    float cloud (vec2 p) {
+        float sum = 0.0, a = 0.5;
+        for (int i = 0; i < 4; i++) { sum += a * noise(p); p = p * 2.03 + 17.1; a *= 0.5; }
+        return sum;
+    }
+
+    void main () {
+        vec2 p = vUv * size;
+        float fibres = 0.5 * noise(vec2(p.x * 0.05 + 6.0 * cloud(p * 0.03), p.y * 0.9)) + 0.5 * noise(vec2(p.x * 0.9, p.y * 0.05 + 6.0 * cloud(p * 0.03 + 9.0)));
+        gl_FragColor = vec4(cloud(p * 0.55), fibres, cloud(p * 0.09), cloud(p * 0.09 + 31.0));
+    }
+`;
+
+const PAPER = {
+    INK: 1.3,               // how much ink a unit of light is, times the mode's brightness
+};
+
+// ============================================================
+// COMPOSITION — how the picture is laid out on the screen (config.COMPOSITION)
+//   PLAIN  — as the mode draws it
+//   MIRROR — seen through a kaleidoscope that turns slowly (see drawFinish)
+//   PUSH   — the viewer flies into it: everything on the screen grows away from the middle and turns a
+//            little, faster on every kick. The dye itself is carried, in the step that moves it with the
+//            fluid (carry in advectionShader), so the next hit is drawn into a picture that is already on
+//            its way out. The pond is carried too (see stepWater), and so is what a ring drew a frame ago
+//            (see runRipples). Dye needs time to get from the middle to the edge, so in PUSH it fades
+//            slower than the mode has it; but it thins as the picture grows, so a kick clears the way for
+//            what it draws. More dye is on the screen then, and it is shown as much darker (dyeGain).
+// (Declared here because the first frame is drawn before that part of the file is reached.)
+// ============================================================
+const COMPOSITIONS = ['PLAIN', 'MIRROR', 'PUSH'];
+const MIRROR = {
+    TURN: 0.1,              // how fast the mirrors turn, radians a second
+    DRIFT: 0.3,             // how far the direction they look in swings to either side, radians
+};
+const PUSH = {
+    PACE: [0.45, 1.9],      // how fast the picture grows: e-folds a second between the hits, and that much more at the top of a kick
+    TURN: [0.1, 0.24],      // and turns, radians a second
+    FADE: 1.0,              // how fast the dye fades (see config.DENSITY_DISSIPATION) ...
+    THIN: 0.7,              // ... and how much faster for every e-fold a second of growth; never faster than the mode has it
+};
+const composition = {
+    turned: 0,              // how far the mirrors have turned
+    pace: 0,                // PUSH: how fast the picture is growing, e-folds a second
+    grow: 1, turn: 0,       // how much it grew and turned in the last step
+    level: 1,               // how much more dye is on the screen than without PUSH
+};
+
+// How fast the dye fades.
+function dyeFade () {
+    return config.COMPOSITION === 'PUSH' ? Math.min(config.DENSITY_DISSIPATION, PUSH.FADE + PUSH.THIN * composition.pace) : config.DENSITY_DISSIPATION;
+}
+// How strong it is shown.
+function dyeGain () {
+    return Math.pow(composition.level, -0.9);
+}
+
+// One frame of the composition.
+function stepComposition (dt) {
+    const C = composition, audio = window.__audio, R = audio && audio.ready && audio.mainRhythm;
+    const speed = config.COMPOSITION_SPEED, kick = R ? Math.min(1.2, R.low.env) : 0, on = config.COMPOSITION === 'PUSH';
+    C.turned = (C.turned + MIRROR.TURN * speed * dt) % (2 * Math.PI);
+    C.pace = on ? (PUSH.PACE[0] + PUSH.PACE[1] * kick) * speed : 0;
+    C.grow = 1 + C.pace * dt;
+    C.turn = on ? (PUSH.TURN[0] + PUSH.TURN[1] * kick) * speed * dt : 0;
+    // what is drawn all the time and fades at one rate settles at a level; fading slower, it climbs to another
+    C.level += (config.DENSITY_DISSIPATION - dyeFade() * C.level) * dt;
+}
+
+// PUSH, for a shader that looks up where a point was before the last step: that, from the middle of the
+// screen, is the point itself plus this matrix (by columns) times it.
+function carryUniform () {
+    const C = composition, wide = canvas.width / canvas.height, c = Math.cos(C.turn) / C.grow, s = Math.sin(C.turn) / C.grow;
+    return C.grow === 1 ? [0, 0, 0, 0] : [c - 1, -s * wide, s / wide, c - 1];
+}
+// ... and the other way: where a point of the picture before the last step is now.
+function carried (x, y) {
+    const C = composition, wide = canvas.width / canvas.height, c = Math.cos(C.turn) * C.grow, s = Math.sin(C.turn) * C.grow;
+    x = (x - 0.5) * wide; y -= 0.5;
+    return [0.5 + (c * x - s * y) / wide, 0.5 + s * x + c * y];
+}
 
 const bloomPrefilterShader = compileShader(gl.FRAGMENT_SHADER, `
     precision mediump float;
@@ -1071,6 +1306,7 @@ const advectionShader = compileShader(gl.FRAGMENT_SHADER, `
     uniform vec2 dyeTexelSize;
     uniform float dt;
     uniform float dissipation;
+    uniform vec4 carry;     // the picture as a whole carried along (see PUSH): where a point's dye was, from the middle, less where the point is; 0 for not at all
 
     vec4 bilerp (sampler2D sam, vec2 uv, vec2 tsize) {
         vec2 st = uv / tsize - 0.5;
@@ -1089,9 +1325,11 @@ const advectionShader = compileShader(gl.FRAGMENT_SHADER, `
     void main () {
     #ifdef MANUAL_FILTERING
         vec2 coord = vUv - dt * bilerp(uVelocity, vUv, texelSize).xy * texelSize;
+        coord += mat2(carry.xy, carry.zw) * (coord - 0.5);
         vec4 result = bilerp(uSource, coord, dyeTexelSize);
     #else
         vec2 coord = vUv - dt * texture2D(uVelocity, vUv).xy * texelSize;
+        coord += mat2(carry.xy, carry.zw) * (coord - 0.5);
         vec4 result = texture2D(uSource, coord);
     #endif
         float decay = 1.0 + dissipation * dt;
@@ -1300,9 +1538,13 @@ const gradienSubtractProgram = new Program(baseVertexShader, gradientSubtractSha
 const displayMaterial = new Material(baseVertexShader, displayShaderSource);
 const surfaceMaterial = new Material(baseVertexShader, surfaceShaderSource);   // compiled on first use
 const filterMaterial  = new Material(baseVertexShader, filterShaderSource);    // one variant per shader filter
+const finishMaterial  = new Material(baseVertexShader, finishShaderSource);    // MIRROR, PAPER (see drawFinish)
+const sheetMaterial   = new Material(baseVertexShader, sheetShaderSource);
 
 let shaderFilter = null;   // active SHADER_FILTERS entry — kept in sync by applyFilter()
 let sceneTarget = null;    // off-screen copy of the picture, exists only while a shader filter is on
+let finishTarget = null;   // the same for drawFinish(): what it is given
+let sheetTarget = null;    // the sheet of paper (see drawFinish)
 let glyphAtlas = null;     // ASCII glyph ramp texture, built on first use
 const linkStatus = new Map();       // WebGLProgram → did it link (see useVariant)
 // glyphs of the ASCII filter: every printable character of a keyboard, put in order of how much ink
@@ -1487,13 +1729,16 @@ function createTextureAsync (url) {
     return obj;
 }
 
-// The variant of the display shader for the settings as they are. wet: with the pond's surface in it (see WATER).
-function displayKeywords (wet) {
+// The variant of the display shader for the settings as they are. wet: with the pond's surface in it (see WATER);
+// light: the light the dye gives, for the paper — not fitted to the screen, and without the glow and the rays it
+// would throw in the dark, which as ink would only soil the sheet (see drawFinish).
+function displayKeywords (wet, light) {
     let keywords = [];
     if (config.SHADING) keywords.push("SHADING");
-    if (config.BLOOM) keywords.push("BLOOM");
-    if (config.SUNRAYS) keywords.push("SUNRAYS");
+    if (config.BLOOM && !light) keywords.push("BLOOM");
+    if (config.SUNRAYS && !light) keywords.push("SUNRAYS");
     if (wet) keywords.push("WATER");
+    if (light) keywords.push("UNGRADED");
     return keywords;
 }
 
@@ -1509,6 +1754,7 @@ function updateKeywords () {
 // the view; a layout asks viewAspect() for the shape it has to fill. (Declared here because the
 // first splats are drawn right below.)
 let stageView = null;
+const WHOLE_SCREEN = { x0: 0, y0: 0, w: 1, h: 1, s: 1 };       // ... the view that is all of it, for what needs one
 // The pond (see WATER), for the same reason: the first frame is drawn before that section is reached.
 let water = null;           // { field, drops, amount, since, wet }: made when the first drop falls
 let waterDisplay = null;    // whether the display shader links with the water in it (found out once)
@@ -1520,7 +1766,8 @@ multipleSplats(parseInt(Math.random() * 20) + 5);
 let lastUpdateTime = Date.now();
 let colorUpdateTimer = 0.0;
 let rigCurl = 0;            // extra vorticity a choreographed mode asks for this frame (see RIGS); read by step()
-let lastStepDt = 0;         // the time step the dye last faded by, 0 while paused: lets a rig take back what it drew a frame ago
+let frameTime = 1 / 60;     // how long this frame stands for, seconds (see calcDeltaTime)
+let lastStepDt = 0;         // the time the dye last faded by, 0 while paused: lets a rig take back what it drew a frame ago
 update();
 
 function update () {
@@ -1530,14 +1777,19 @@ function update () {
     applyInputs();
     if (!config.PAUSED)
         step(dt);
-    lastStepDt = config.PAUSED ? 0 : dt;
+    lastStepDt = config.PAUSED ? 0 : frameTime;
     render(null);
     requestAnimationFrame(update);
 }
 
+// The step the fluid moves by: no more than a sixtieth of a second, so on a slow machine it moves slower
+// rather than in leaps. The music does not wait, and draws as much in a second there as anywhere (see
+// rigFollow): so the dye has to fade by the time that really passed, or it piles up. That is frameTime,
+// up to the longest frame Rhythm counts with.
 function calcDeltaTime () {
     let now = Date.now();
     let dt = (now - lastUpdateTime) / 1000;
+    frameTime = Math.min(dt, 0.1);
     dt = Math.min(dt, 0.016666);
     lastUpdateTime = now;
     return dt;
@@ -1565,6 +1817,7 @@ function applyInputs () {
 
 function step (dt) {
     gl.disable(gl.BLEND);
+    stepComposition(frameTime);
 
     curlProgram.bind();
     gl.uniform2f(curlProgram.uniforms.texelSize, velocity.texelSizeX, velocity.texelSizeY);
@@ -1616,6 +1869,7 @@ function step (dt) {
     gl.uniform1i(advectionProgram.uniforms.uSource, velocityId);
     gl.uniform1f(advectionProgram.uniforms.dt, dt);
     gl.uniform1f(advectionProgram.uniforms.dissipation, config.VELOCITY_DISSIPATION);
+    gl.uniform4f(advectionProgram.uniforms.carry, 0, 0, 0, 0);
     blit(velocity.write);
     velocity.swap();
 
@@ -1623,7 +1877,8 @@ function step (dt) {
         gl.uniform2f(advectionProgram.uniforms.dyeTexelSize, dye.texelSizeX, dye.texelSizeY);
     gl.uniform1i(advectionProgram.uniforms.uVelocity, velocity.read.attach(0));
     gl.uniform1i(advectionProgram.uniforms.uSource, dye.read.attach(1));
-    gl.uniform1f(advectionProgram.uniforms.dissipation, config.DENSITY_DISSIPATION);
+    gl.uniform1f(advectionProgram.uniforms.dissipation, dyeFade() * frameTime / Math.max(dt, 0.0001));     // the shader multiplies by dt
+    gl.uniform4f(advectionProgram.uniforms.carry, ...carryUniform());
     blit(dye.write);
     dye.swap();
 
@@ -1631,25 +1886,34 @@ function step (dt) {
 }
 
 function render (target) {
-    // A shader filter re-samples the finished picture, so the scene is drawn
-    // off-screen first and the filter pass puts it on the canvas.
-    if (target == null && shaderFilter && useVariant(filterMaterial, [shaderFilter.keyword])) {
-        renderScene(getSceneTarget());
-        drawFilter(shaderFilter);
-        return;
-    }
-    if (target == null)
-        releaseSceneTarget();
-    renderScene(target);
+    // The mirrors, the paper and the shader filters re-sample the finished picture, so the scene is drawn
+    // off-screen first and the last pass that is on puts it on the canvas.
+    const paper = paperShows();
+    const filter = target == null && shaderFilter && useVariant(filterMaterial, filterKeywords(shaderFilter, paper)) ? shaderFilter : null;
+    const mirrors = config.COMPOSITION === 'MIRROR' && useVariant(finishMaterial, ['MIRROR']);
+    const picture = filter ? sceneTarget = canvasTarget(sceneTarget) : target;
+    if (paper || mirrors) {
+        finishTarget = canvasTarget(finishTarget, paper);
+        renderScene(finishTarget, paper);
+        drawFinish(picture, paper, mirrors);
+    } else
+        renderScene(picture);
+    if (filter)
+        drawFilter(filter, paper);
+    if (target != null) return;
+    if (!filter) sceneTarget = releaseTarget(sceneTarget);
+    if (!paper && !mirrors) finishTarget = releaseTarget(finishTarget);
+    if (!paper) sheetTarget = releaseTarget(sheetTarget);
 }
 
-function renderScene (target) {
+// light: for the paper, which wants the light the dye gives, as strong as it is, on nothing (see displayKeywords)
+function renderScene (target, light = false) {
     // CHROME / OIL replace the pigment pass; they take no bloom / sunrays input.
     let surface = SURFACES[config.MATERIAL];
     if (surface && !useVariant(surfaceMaterial, []))
         surface = null;
 
-    if (!surface) {
+    if (!surface && !light) {
         if (config.BLOOM)
             applyBloom(dye.read, bloom);
         if (config.SUNRAYS) {
@@ -1667,13 +1931,13 @@ function renderScene (target) {
     }
 
     if (!config.TRANSPARENT)
-        drawColor(target, normalizeColor(config.BACK_COLOR));
+        drawColor(target, light ? { r: 0, g: 0, b: 0 } : normalizeColor(config.BACK_COLOR));
     if (target == null && config.TRANSPARENT)
         drawCheckerboard(target);
     if (surface)
         drawSurface(target, surface);
     else
-        drawDisplay(target);
+        drawDisplay(target, light);
 }
 
 // Select (and on first use compile) a Material variant. Returns false if it
@@ -1687,21 +1951,68 @@ function useVariant (material, keywords) {
     return linkStatus.get(program);
 }
 
-function getSceneTarget () {
+// An off-screen target the size of the canvas: the one given, or a new one if it does not fit (any more).
+// deep: half floats, for light brighter than the screen.
+function canvasTarget (target, deep = false) {
     const width = gl.drawingBufferWidth;
     const height = gl.drawingBufferHeight;
-    if (sceneTarget == null || sceneTarget.width != width || sceneTarget.height != height) {
-        releaseSceneTarget();
-        sceneTarget = createFBO(width, height, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
-    }
-    return sceneTarget;
+    if (target && target.width == width && target.height == height && target.deep === deep) return target;
+    releaseTarget(target);
+    target = deep ? createFBO(width, height, ext.formatRGBA.internalFormat, ext.formatRGBA.format, ext.halfFloatTexType, ext.supportLinearFiltering ? gl.LINEAR : gl.NEAREST)
+                  : createFBO(width, height, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    target.deep = deep;
+    return target;
 }
 
-function releaseSceneTarget () {
-    if (sceneTarget == null) return;
-    gl.deleteTexture(sceneTarget.texture);
-    gl.deleteFramebuffer(sceneTarget.fbo);
-    sceneTarget = null;
+function releaseTarget (target) {
+    if (target) {
+        gl.deleteTexture(target.texture);
+        gl.deleteFramebuffer(target.fbo);
+    }
+    return null;
+}
+
+// Whether the picture is ink on paper. (A GPU that cannot link the shaders shows the plain picture.)
+function paperShows () {
+    return config.MATERIAL === 'PAPER' && useVariant(sheetMaterial, []) && useVariant(finishMaterial, ['PAPER']);
+}
+
+// The last step (see finishShaderSource): finishTarget onto `target`.
+function drawFinish (target, paper, mirrors) {
+    const width = target == null ? gl.drawingBufferWidth : target.width;
+    const height = target == null ? gl.drawingBufferHeight : target.height;
+
+    gl.disable(gl.BLEND);
+    if (paper && !(sheetTarget && sheetTarget.across === width && sheetTarget.up === height)) {
+        // the sheet, drawn once for a size of the screen; its finest grain is wide enough for 1600 pixels
+        const k = Math.min(1, 1600 / Math.max(width, height));
+        releaseTarget(sheetTarget);
+        sheetTarget = createFBO(Math.round(width * k), Math.round(height * k), gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+        sheetTarget.across = width; sheetTarget.up = height;
+        sheetMaterial.bind();
+        gl.uniform2f(sheetMaterial.uniforms.size, 720 * width / height, 720);
+        blit(sheetTarget);
+    }
+
+    const both = paper && mirrors && useVariant(finishMaterial, ['PAPER', 'MIRROR']);
+    if (!both) finishMaterial.setKeywords([paper ? 'PAPER' : 'MIRROR']);
+    finishMaterial.bind();
+    const uniforms = finishMaterial.uniforms;
+    gl.uniform1i(uniforms.uPicture, finishTarget.attach(0));
+    if (mirrors) {
+        // they look from the middle towards where the mode puts most of its picture (_look in PRESETS), or
+        // else along the screen, and a little to this side and that
+        const p = PRESETS[currentPresetName], [x, y] = p._look || (width > height ? [1, 0] : [0, 1]);
+        gl.uniform1f(uniforms.aspectRatio, width / height);
+        gl.uniform3f(uniforms.mirror, Math.PI / Math.max(2, Math.round(config.MIRRORS)), composition.turned,
+                     Math.atan2(y, x * width / height) + MIRROR.DRIFT * Math.sin(2 * composition.turned));
+    }
+    if (paper) {
+        gl.uniform1i(uniforms.uSheet, sheetTarget.attach(1));
+        gl.uniform2f(uniforms.dot720, height / width / 720, 1 / 720);
+        gl.uniform1f(uniforms.ink, PAPER.INK * config.BRIGHTNESS);
+    }
+    blit(target);
 }
 
 function drawSurface (target, surface) {
@@ -1724,6 +2035,7 @@ function drawSurface (target, surface) {
     if (wet) waterUniforms(uniforms, 1);
     gl.uniform2f(uniforms.texelSize, tapPx / width, tapPx / height);
     gl.uniform1f(uniforms.aspectRatio, width / height);
+    gl.uniform1f(uniforms.gain, dyeGain());
     gl.uniform1f(uniforms.relief, config.MATERIAL_RELIEF * basePx / tapPx);
     gl.uniform1f(uniforms.tint, config.MATERIAL_TINT);
     gl.uniform4f(uniforms.surface, surface.fresnel, surface.body, surface.film, surface.env);
@@ -1731,19 +2043,25 @@ function drawSurface (target, surface) {
     blit(target);
 }
 
-function drawFilter (filter) {
+// The variant of the filter shader. paper: for a picture on paper (the ribbed glass is glass either way).
+function filterKeywords (filter, paper) {
+    return paper && filter.keyword !== 'FLUTED' ? [filter.keyword, 'PAPER'] : [filter.keyword];
+}
+
+function drawFilter (filter, paper) {
     const pixelRatio = window.devicePixelRatio || 1;
     const cell = Math.max(1, Math.round((filter.size + filterState.scale * filter.step) * pixelRatio));
+    const atlas = filter.keyword === 'ASCII' && getGlyphAtlas();        // (making it binds a texture, so before the others are bound)
 
     gl.disable(gl.BLEND);
+    filterMaterial.setKeywords(filterKeywords(filter, paper));
     filterMaterial.bind();
     const uniforms = filterMaterial.uniforms;
     gl.uniform2f(uniforms.resolution, gl.drawingBufferWidth, gl.drawingBufferHeight);
     gl.uniform1f(uniforms.amount, filterState.intensity / 50);
     gl.uniform1f(uniforms.cell, cell);
     gl.uniform1i(uniforms.uScene, sceneTarget.attach(0));
-    if (filter.keyword === 'ASCII') {
-        const atlas = getGlyphAtlas();
+    if (atlas) {
         gl.uniform1i(uniforms.uGlyphs, atlas.attach(1));
         gl.uniform1f(uniforms.glyphCount, atlas.count);
     }
@@ -1820,27 +2138,29 @@ function drawCheckerboard (target) {
     blit(target);
 }
 
-function drawDisplay (target) {
+function drawDisplay (target, light) {
     let width = target == null ? gl.drawingBufferWidth : target.width;
     let height = target == null ? gl.drawingBufferHeight : target.height;
 
     // with the pond showing, the variant that draws its surface (see WATER)
     let wet = waterShows();
-    if (wet && !useVariant(displayMaterial, displayKeywords(true))) wet = false;
-    if (!wet) updateKeywords();
+    if (wet && !useVariant(displayMaterial, displayKeywords(true, light))) wet = false;
+    if (!wet) displayMaterial.setKeywords(displayKeywords(false, light));
     displayMaterial.bind();
     if (wet) waterUniforms(displayMaterial.uniforms, 4);
     if (config.SHADING)
         gl.uniform2f(displayMaterial.uniforms.texelSize, 1.0 / width, 1.0 / height);
     gl.uniform1i(displayMaterial.uniforms.uTexture, dye.read.attach(0));
-    if (config.BLOOM) {
+    if (config.BLOOM && !light) {
         gl.uniform1i(displayMaterial.uniforms.uBloom, bloom.attach(1));
         gl.uniform1i(displayMaterial.uniforms.uDithering, ditheringTexture.attach(2));
         let scale = getTextureScale(ditheringTexture, width, height);
         gl.uniform2f(displayMaterial.uniforms.ditherScale, scale.x, scale.y);
     }
-    if (config.SUNRAYS)
+    if (config.SUNRAYS && !light)
         gl.uniform1i(displayMaterial.uniforms.uSunrays, sunrays.attach(3));
+    gl.uniform1f(displayMaterial.uniforms.gain, dyeGain());
+    gl.uniform2f(displayMaterial.uniforms.grade, config.BRIGHTNESS, config.HIGHLIGHTS);
     blit(target);
 }
 
@@ -1852,12 +2172,13 @@ function applyBloom (source, destination) {
 
     gl.disable(gl.BLEND);
     bloomPrefilterProgram.bind();
-    let knee = config.BLOOM_THRESHOLD * config.BLOOM_SOFT_KNEE + 0.0001;
-    let curve0 = config.BLOOM_THRESHOLD - knee;
+    const threshold = config.BLOOM_THRESHOLD / (config.BRIGHTNESS * dyeGain());     // the panel's is how bright on the screen, this is in the dye
+    let knee = threshold * config.BLOOM_SOFT_KNEE + 0.0001;
+    let curve0 = threshold - knee;
     let curve1 = knee * 2;
     let curve2 = 0.25 / knee;
     gl.uniform3f(bloomPrefilterProgram.uniforms.curve, curve0, curve1, curve2);
-    gl.uniform1f(bloomPrefilterProgram.uniforms.threshold, config.BLOOM_THRESHOLD);
+    gl.uniform1f(bloomPrefilterProgram.uniforms.threshold, threshold);
     gl.uniform1i(bloomPrefilterProgram.uniforms.uTexture, source.attach(0));
     blit(last);
 
@@ -1923,10 +2244,10 @@ function splatPointer (pointer) {
 
 function multipleSplats (amount) {
     for (let i = 0; i < amount; i++) {
-        const color = generateColor();
-        color.r *= 10.0;
-        color.g *= 10.0;
-        color.b *= 10.0;
+        const color = generateColor(), level = 10.0 / config.BRIGHTNESS;
+        color.r *= level;
+        color.g *= level;
+        color.b *= level;
         const x = Math.random();
         const y = Math.random();
         const dx = 1000 * (Math.random() - 0.5);
@@ -3699,11 +4020,24 @@ function applyFilter () {
 }
 
 // Reflect config.MATERIAL in the material tab bar. The shader side needs no
-// push — renderScene() reads config.MATERIAL every frame.
+// push — render() reads config.MATERIAL every frame. Paper is a light picture:
+// what is written over it has to be dark (see body.on-paper in index.html).
+const MATERIALS = ['DEFAULT', ...Object.keys(SURFACES), 'PAPER'];
+function materialName () { return MATERIALS.includes(config.MATERIAL) ? config.MATERIAL : 'DEFAULT'; }
 function applyMaterial () {
-    const name = SURFACES[config.MATERIAL] ? config.MATERIAL : 'DEFAULT';
+    const name = materialName();
     document.querySelectorAll('.materials button').forEach(b => {
         b.classList.toggle('active', b.dataset.material === name);
+    });
+    document.body.classList.toggle('on-paper', paperShows());
+}
+
+// The same for config.COMPOSITION and its tab bar.
+function compositionName () { return COMPOSITIONS.includes(config.COMPOSITION) ? config.COMPOSITION : 'PLAIN'; }
+function applyComposition () {
+    const name = compositionName();
+    document.querySelectorAll('.compositions button').forEach(b => {
+        b.classList.toggle('active', b.dataset.composition === name);
     });
 }
 
@@ -3747,7 +4081,9 @@ function bandInputs (audio) {
     // Loud-passage compression: pull per-splat brightness down as volume rises.
     // At volume=1 with COMPRESS=0.6 → colors are scaled by 1/(1+0.6) ≈ 0.625
     const compress = 1 / (1 + audio.smoothedVolume * AUDIO.VOLUME_COMPRESS);
-    const effectiveGain = AUDIO.COLOR_GAIN * compress;
+    // (The mode the settings are from may be shown brighter than these splats need, see modeGain.)
+    const effectiveGain = AUDIO.COLOR_GAIN * compress / PRESETS[currentPresetName].BRIGHTNESS;
+    const step = frameTime * 60;        // 1 at 60 frames a second: as much in a second at any other rate, like the rigs
 
     // Per-trajectory tweaks for the discrete-event / structured modes.
     const isAqua    = currentTrajectory === 'AQUA';
@@ -3776,11 +4112,11 @@ function bandInputs (audio) {
         // AQUA: gentle rising bubbles (not jets). BLINK: tiny impact pulses.
         // COMET: fast meteor streaks need extra push.
         const forceMult = isAqua ? 0.35 : isBlink ? 0.20 : isComet ? 1.5 : 1.0;
-        const force = e * AUDIO.SPLAT_FORCE * forceMult * (0.5 + audio.smoothedVolume * AUDIO.VOLUME_GAIN);
+        const force = e * AUDIO.SPLAT_FORCE * forceMult * (0.5 + audio.smoothedVolume * AUDIO.VOLUME_GAIN) * step;
         const dx = pt.dx * force;
         const dy = pt.dy * force;
 
-        const intensity = softColor(e, effectiveGain, AUDIO.COLOR_KNEE);
+        const intensity = softColor(e, effectiveGain, AUDIO.COLOR_KNEE) * step;
         // Color picked by the active palette (FULL / SINGLE / MONO);
         // AQUA brightness boost is applied inside paletteColor.
         const color = paletteColor(i, intensity);
@@ -4323,7 +4659,7 @@ function ripple (list, x, y, amp, reach, life, thick, glow, wake, hue, delay = 0
 }
 
 function runRipples (c, list) {
-    const kept = 1 / (1 + config.DENSITY_DISSIPATION * lastStepDt);     // what is left of last frame's dye
+    const kept = 1 / (1 + dyeFade() * lastStepDt);     // what is left of last frame's dye
     for (let i = list.length - 1; i >= 0; i--) {
         const p = list[i];
         p.age += c.dt;
@@ -4332,14 +4668,21 @@ function runRipples (c, list) {
         if (u >= 1) { list.splice(i, 1); continue; }
         const rad = (p.base == null ? 0.02 : p.base) + p.reach * (1 - Math.pow(1 - u, 2.2));
         const v = softColor(p.amp * Math.pow(1 - u, 2.2) * 1.3, c.gain * p.glow, AUDIO.COLOR_KNEE);
-        const view = stageView;
-        if (v > 0.0005 && !view) ringDye(p.x, p.y, rad, rigColor(v, p.hue), c.r * p.thick, rad - p.rad, [p.last > 0 ? -(p.last / v) * (1 - p.wake) * kept : 0, 0, 0]);
+        const taken = Math.pow(1 - p.wake, Math.max(1, c.step)) * kept;     // a frame that stands for several leaves what they would have
+        const view = stageView || (composition.grow !== 1 ? WHOLE_SCREEN : null);
+        if (v > 0.0005 && !view) ringDye(p.x, p.y, rad, rigColor(v, p.hue), c.r * p.thick, rad - p.rad, [p.last > 0 ? -(p.last / v) * taken : 0, 0, 0]);
         else if (v > 0.0005) {
-            // In a part of the stage (see SURROUND), which may have moved since the last frame: the ring it
-            // drew then is taken back where it was drawn, and the new one drawn where the part is now.
-            const col = rigColor(v, p.hue), back = p.last > 0 && p.seen ? -(p.last / v) * (1 - p.wake) * kept : 0;
+            // In a part of the stage (see SURROUND), which may have moved since the last frame, or with the whole
+            // picture on the move (see PUSH): the ring it drew then is taken back where that is now, and the new
+            // one drawn where the part is now.
+            const col = rigColor(v, p.hue), back = p.last > 0 && p.seen ? -(p.last / v) * taken : 0;
             const x = view.x0 + view.w * (view.fx ? 1 - p.x : p.x), y = view.y0 + view.h * (view.fy ? 1 - p.y : p.y);
-            const size = rad * view.s, variance = correctRadius(c.r * p.thick / 100.0) * view.s * view.s, was = p.seen;
+            const size = rad * view.s, variance = correctRadius(c.r * p.thick / 100.0) * view.s * view.s;
+            let was = p.seen;
+            if (was && composition.grow !== 1) {
+                const g = composition.grow, [wx, wy] = carried(was.x, was.y);
+                was = { x: wx, y: wy, size: was.size * g, variance: was.variance * g * g };
+            }
             if (back && (Math.abs(was.x - x) + Math.abs(was.y - y) > 1e-7 || Math.abs(was.variance - variance) > 1e-9 * variance || Math.abs(was.size - p.rad * view.s) > 1e-7)) {
                 stamp(STAMP_RING, was.x, was.y, was.size, 3.5 * Math.sqrt(was.variance), { r: col.r * back, g: col.g * back, b: col.b * back }, was.variance, 0, 0, 0, 0);
                 stamp(STAMP_RING, x, y, size, 3.5 * Math.sqrt(variance), col, variance, 0, 0, 0, 0);
@@ -4436,6 +4779,33 @@ const waterDropProgram = new Program(baseVertexShader, compileShader(gl.FRAGMENT
         gl_FragColor = vec4(w.x + push, w.y, 0.0, 1.0);
     }
 `));
+// The pond carried along with the picture (see PUSH). Its short ripples are a few cells long, and would be gone
+// in a moment if the heights were only averaged between cells sixty times a second: so the curve through the
+// four nearest cells is taken each way (Catmull-Rom).
+const waterCarryMaterial = new Material(baseVertexShader, `
+    precision highp float;
+    precision highp sampler2D;
+
+    varying vec2 vUv;
+    uniform sampler2D uWater;
+    uniform vec2 texelSize;
+    uniform vec4 carry;
+
+    vec4 weights (float f) {
+        return 0.5 * vec4(f * (f * (2.0 - f) - 1.0), f * f * (3.0 * f - 5.0) + 2.0, f * (f * (4.0 - 3.0 * f) + 1.0), f * f * (f - 1.0));
+    }
+    vec2 row (vec2 cell, vec4 w) {
+        return w.x * texture2D(uWater, (cell + vec2(-0.5, 0.5)) * texelSize).xy + w.y * texture2D(uWater, (cell + vec2(0.5, 0.5)) * texelSize).xy
+             + w.z * texture2D(uWater, (cell + vec2(1.5, 0.5)) * texelSize).xy + w.w * texture2D(uWater, (cell + vec2(2.5, 0.5)) * texelSize).xy;
+    }
+
+    void main () {
+        vec2 uv = vUv + mat2(carry.xy, carry.zw) * (vUv - 0.5), at = uv / texelSize - 0.5, cell = floor(at);
+        vec4 across = weights(at.x - cell.x), up = weights(at.y - cell.y);
+        gl_FragColor = vec4(up.x * row(cell + vec2(0.0, -1.0), across) + up.y * row(cell, across)
+                          + up.z * row(cell + vec2(0.0, 1.0), across) + up.w * row(cell + vec2(0.0, 2.0), across), 0.0, 1.0);
+    }
+`);
 const waterLinked = [waterStepProgram, waterDropProgram].every(p => gl.getProgramParameter(p.program, gl.LINK_STATUS));
 const waterBatch = new Float32Array(WATER_BATCH * 4);
 
@@ -4503,6 +4873,16 @@ function stepWater (dt) {
     }
     W.wet = true;
     gl.disable(gl.BLEND);
+    if (composition.grow !== 1 && useVariant(waterCarryMaterial, [])) {
+        const u = waterCarryMaterial.uniforms;
+        waterCarryMaterial.bind();
+        gl.uniform1i(u.uWater, W.field.read.attach(0));
+        gl.uniform2f(u.texelSize, W.field.texelSizeX, W.field.texelSizeY);
+        gl.uniform4f(u.carry, ...carryUniform());
+        blit(W.field.write);
+        W.field.swap();
+        for (const d of W.drops) [d.x, d.y] = carried(d.x, d.y);
+    }
     // What the drops do this frame: each holds the water where its middle now is — down at first, then
     // up past level, and so on — and has let go of it when it has settled.
     let n = 0;
@@ -4591,12 +4971,19 @@ function newLayer (name) {
     return { name, palette: p && p._palette, S: Object.assign({ name, jets: [], strokes: [], sweeps: [] }, RIGS[name].init()) };
 }
 
+// How much more dye than it draws a mode needs with the settings in use: its own BRIGHTNESS over that of the
+// mode they are from. 1, unless it plays as a layer of RANDOM or MIX, or was picked as a trajectory in the panel.
+function modeGain (name) {
+    return PRESETS[name] ? PRESETS[name].BRIGHTNESS / PRESETS[currentPresetName].BRIGHTNESS : 1;
+}
+
 // One rig played as a layer of another: with its own memory and in its own mode's colours, its
 // dye scaled by `gain` (several layers share one picture). `onKick`: it starts on the kick being
 // counted right now, and gets that kick. `follow`: the rhythm of the source it plays, when it has
 // one of its own (MIX with instruments); otherwise it hears what the whole rig hears.
 // Returns the curl it asked for.
 function playLayer (c, layer, onKick, gain = 1, follow = null) {
+    gain *= modeGain(layer.name);
     if (AUDIO.SURROUND) {
         // as the three parts of the stage, each following its share (see SURROUND)
         const colours = { ...PALETTE };
@@ -4689,7 +5076,9 @@ function runRig (audio) {
     // dye for an energy x: soft-clipped like every other splat, `mult` times the panel's colour gain at most
     c.dye = (x, mult, h) => rigColor(softColor(x, c.gain * mult, AUDIO.COLOR_KNEE), h);
     rigCurl = 0;
-    if (AUDIO.SURROUND && !rig.plays) rigCurl = playParts(c, rigState, name, R);     // RANDOM and MIX: their layers do (see playLayer)
+    const gain = rig.plays ? 1 : modeGain(name);          // RANDOM and MIX: their layers see to it (see playLayer)
+    c.gain *= gain;
+    if (AUDIO.SURROUND && !rig.plays) rigCurl = playParts(c, rigState, name, R, gain);     // the same: their layers do
     else {
         rig.frame(c);
         runJets(c);
@@ -5394,9 +5783,10 @@ const RIGS = {
 
 // ============================================================
 // AUTOPLAY — a VJ that never tires. It changes the whole scene — mode,
-// filter, material — on the beat: every four bars (on the sixteenth kick),
-// at once on a drop, and on a timer when there is no beat to follow. Picking a
-// mode, a filter or a material by hand takes the controls back.
+// filter, material, composition — on the beat: every four bars (on the sixteenth
+// kick), at once on a drop, and on a timer when there is no beat to follow. Picking
+// any of them by hand takes the controls back. It leaves the paper alone: a sheet
+// lighting up in a dark room is something to choose, not to be surprised by.
 // ============================================================
 const AUTOPLAY = { on: false, since: 0, kicks: 0, last: 0, solid: null };
 // the filters it uses, and the intensity and scale each looks best at
@@ -5419,6 +5809,9 @@ function autoplayScene () {
     const m = Math.random();
     config.MATERIAL = m < 0.6 ? 'DEFAULT' : m < 0.8 ? 'CHROME' : 'OIL';
     applyMaterial();
+    const k = Math.random();
+    config.COMPOSITION = k < 0.6 ? 'PLAIN' : k < 0.8 ? 'MIRROR' : 'PUSH';
+    applyComposition();
     refreshPanel();
 }
 
@@ -5461,12 +5854,32 @@ function setAutoplay (on) {
 // which is why they all looked alike. (The old DEFAULT was merged into
 // RAINBOW — it was the same scene with milder bloom.)
 // Each preset patches `config` then forces shader keyword rebuild.
+// BRIGHTNESS makes them about equally bright on the screen, whatever each
+// one's way of drawing leaves in the dye (see modeGain).
 // ============================================================
 
 const PRESETS = {
+    FLOW: {                            // what the page opens with: the same values as `config` and PALETTE start with
+        _trajectory: 'ANCHORS',        // each band of the sound stirs in its own colour at its own place
+        _palette: { mode: 'FULL' },
+        DENSITY_DISSIPATION: 3.4,
+        VELOCITY_DISSIPATION: 1.16,
+        PRESSURE: 0.31,
+        CURL: 26,
+        SPLAT_RADIUS: 0.32,
+        BLOOM: false,
+        BLOOM_INTENSITY: 0.31,
+        BLOOM_THRESHOLD: 0.38,
+        SUNRAYS: false,
+        SUNRAYS_WEIGHT: 0.4,
+        SHADING: true,
+        BRIGHTNESS: 1,
+        HIGHLIGHTS: 0.6,
+    },
     SMOKE: {
         _trajectory: 'SMOKE',          // fog cannons fired by the drums
         _palette: { mode: 'MONO' },    // monochrome plumes — actual smoke
+        _look: [0.35, -0.3],           // where the mirrors look, from the middle of the screen (see drawFinish)
         DENSITY_DISSIPATION: 2.4,      // a column thins out over a beat or two
         VELOCITY_DISSIPATION: 2.0,     // the room settles between shots
         PRESSURE: 0.6,
@@ -5478,10 +5891,13 @@ const PRESETS = {
         SUNRAYS: false,
         SUNRAYS_WEIGHT: 0.4,
         SHADING: true,
+        BRIGHTNESS: 1.5,
+        HIGHLIGHTS: 0.6,
     },
     INK: {
         _trajectory: 'INK',            // brush strokes written on the beat
         _palette: { mode: 'SINGLE', singleHue: 0.60, singleRange: 0.06 }, // deep indigo ink-in-water
+        _look: [0.2, -0.35],
         DENSITY_DISSIPATION: 1.5,      // a stroke stays on the page for three or four beats
         VELOCITY_DISSIPATION: 2.0,     // wet paper: a stroke bleeds and curls where it was made, it does not wander
         PRESSURE: 0.9,
@@ -5493,6 +5909,8 @@ const PRESETS = {
         SUNRAYS: false,
         SUNRAYS_WEIGHT: 0.6,
         SHADING: true,
+        BRIGHTNESS: 1,
+        HIGHLIGHTS: 0.6,
     },
     RAINBOW: {
         _trajectory: 'RAINBOW',        // a rainbow raised by every kick, a prism lit by the snare
@@ -5508,6 +5926,8 @@ const PRESETS = {
         SUNRAYS: true,
         SUNRAYS_WEIGHT: 1.0,
         SHADING: true,
+        BRIGHTNESS: 1,
+        HIGHLIGHTS: 0.4,
     },
     AQUA: {
         _trajectory: 'AQUA',           // jellyfish that swim on the kick
@@ -5523,6 +5943,8 @@ const PRESETS = {
         SUNRAYS: false,                // sunrays scramble the up-direction
         SUNRAYS_WEIGHT: 0.6,
         SHADING: true,
+        BRIGHTNESS: 1,
+        HIGHLIGHTS: 0.6,
     },
     BLINK: {
         _trajectory: 'BLINK',           // drops falling into a pond on the beat
@@ -5538,6 +5960,8 @@ const PRESETS = {
         SUNRAYS: false,
         SUNRAYS_WEIGHT: 0.5,
         SHADING: true,
+        BRIGHTNESS: 1.8,
+        HIGHLIGHTS: 0.6,
     },
     VORTEX: {
         _trajectory: 'VORTEX',          // a galaxy that winds in a new arm on every kick
@@ -5553,6 +5977,8 @@ const PRESETS = {
         SUNRAYS: false,
         SUNRAYS_WEIGHT: 0.6,
         SHADING: true,
+        BRIGHTNESS: 1.6,
+        HIGHLIGHTS: 0.3,
     },
     KALEIDO: {
         _trajectory: 'KALEIDO',         // a mandala drawn ring by ring on the beat
@@ -5568,10 +5994,13 @@ const PRESETS = {
         SUNRAYS: false,
         SUNRAYS_WEIGHT: 0.6,
         SHADING: true,
+        BRIGHTNESS: 3.5,
+        HIGHLIGHTS: 0.3,
     },
     COMET: {
         _trajectory: 'COMET',           // a meteor shower, a meteor on every kick
         _palette: { mode: 'SINGLE', singleHue: 0.08, singleRange: 0.08 }, // golden-orange fire
+        _look: [-0.45, 0.2],
         DENSITY_DISSIPATION: 3.5,
         VELOCITY_DISSIPATION: 1.3,     // push is local & transient — clean streaks, no soup
         PRESSURE: 0.7,
@@ -5583,6 +6012,8 @@ const PRESETS = {
         SUNRAYS: false,
         SUNRAYS_WEIGHT: 0.6,
         SHADING: true,
+        BRIGHTNESS: 2.6,
+        HIGHLIGHTS: 0.8,
     },
     PULSE: {
         _trajectory: 'PULSE',           // rings out on the kick, in on the snare
@@ -5598,6 +6029,8 @@ const PRESETS = {
         SUNRAYS: false,
         SUNRAYS_WEIGHT: 0.5,
         SHADING: true,
+        BRIGHTNESS: 1,
+        HIGHLIGHTS: 0.6,
     },
     MIX: {
         _trajectory: 'MIX',            // two or three effects at once, each in its own colours
@@ -5613,10 +6046,12 @@ const PRESETS = {
         SUNRAYS: false,
         SUNRAYS_WEIGHT: 0.5,
         SHADING: true,
+        BRIGHTNESS: 1,
+        HIGHLIGHTS: 0.6,
     },
 };
 
-let currentPresetName = 'SMOKE';
+let currentPresetName = 'FLOW';
 
 function applyPreset (name) {
     const p = PRESETS[name];
@@ -5679,6 +6114,7 @@ const STRINGS = {
         'autoplay': '自动播放',
         'surround': '环绕',
         'OFF': '关',
+        'Flow': '流彩',
         'Smoke': '烟雾',
         'Ink': '墨色',
         'Rainbow': '彩虹',
@@ -5704,6 +6140,10 @@ const STRINGS = {
         'Classic': '默认',
         'Chrome': '液态铬',
         'Oil': '油膜',
+        'Paper': '宣纸',
+        'Plain': '原样',
+        'Mirror': '镜像',
+        'Push in': '向前推进',
 
         // ── Source picker / overlay ─────────────────────────────
         'Audio-reactive fluid simulation. Enable your microphone to begin.':
@@ -5825,6 +6265,8 @@ const STRINGS = {
         'Vorticity (curl)': '涡度 (旋转)',
         'Splat radius': '喷溅半径',
 
+        'Brightness': '亮度',
+        'Highlights': '高光',
         'Shading': '着色',
         'Bloom': '泛光',
         'Bloom intensity': '泛光强度',
@@ -5837,8 +6279,16 @@ const STRINGS = {
         'DEFAULT': '默认',
         'CHROME': '液态铬',
         'OIL': '油膜',
+        'PAPER': '宣纸',
         'Relief': '起伏',
         'Tint': '染色',
+
+        'Composition': '构图',
+        'PLAIN': '原样',
+        'MIRROR': '镜像',
+        'PUSH': '向前推进',
+        'Mirrors': '镜面数',
+        'Composition speed': '构图速度',
 
         'Mode': '模式',
         'Base hue': '基础色相',
@@ -5930,6 +6380,10 @@ const STRINGS = {
         'Size of each color injection. Small = pinpoint dots, large = broad smears.':
             '每次颜色注入的大小。小 = 精准点,大 = 宽阔涂抹。',
 
+        'How bright the dye is shown. Every mode has its own value. Bright parts keep their shape and color however far this goes up.':
+            '染料显示得多亮。每个模式都有自己的数值。调得再高,亮处也会保留形状和颜色。',
+        'How far the very brightest parts pale towards white. 0 = they stay in full color.':
+            '最亮的地方向白色靠近多少。0 = 始终保持原来的颜色。',
         'Adds fake lighting based on color gradients — makes the fluid look 3D. Off = flat, off-trippy.':
             '基于颜色梯度添加伪光照 — 使流体看起来立体。关闭 = 扁平。',
         'Glow halo around bright areas. Major visual punch but the main cause of whiteout on loud audio. Turn off if too blown out.':
@@ -5944,12 +6398,19 @@ const STRINGS = {
         'Canvas background color. Tip: pure black (#000000) makes additive colors pop the most.':
             '画面背景色。提示:纯黑 (#000000) 让叠加颜色最鲜明。',
 
-        'How the dye is turned into a picture. DEFAULT = glowing pigment (uses Shading, Bloom and Sunrays). CHROME = liquid metal: density becomes a surface that mirrors a studio environment. OIL = oil slick: iridescent interference colors follow the film thickness. CHROME and OIL ignore Shading, Bloom and Sunrays, and combine with any filter.':
-            '染料如何变成画面。默认 = 发光颜料(使用着色、泛光和光线)。液态铬 = 液态金属:密度变成反射摄影棚环境的表面。油膜 = 浮油:彩虹干涉色随膜厚变化。液态铬和油膜会忽略着色、泛光和光线,并可与任意滤镜叠加。',
+        'How the dye is turned into a picture. DEFAULT = glowing pigment (uses Shading, Bloom and Sunrays). CHROME = liquid metal: density becomes a surface that mirrors a studio environment. OIL = oil slick: iridescent interference colors follow the film thickness. CHROME and OIL ignore Shading, Bloom and Sunrays. PAPER = ink on xuan paper: the more dye, the more ink; Brightness sets how heavy it is. All of them combine with any filter and composition.':
+            '染料如何变成画面。默认 = 发光颜料(使用着色、泛光和光线)。液态铬 = 液态金属:密度变成反射摄影棚环境的表面。油膜 = 浮油:彩虹干涉色随膜厚变化。液态铬和油膜会忽略着色、泛光和光线。宣纸 = 宣纸上的彩墨:染料越多,墨越浓;用「亮度」调墨的浓淡。它们都可以与任意滤镜和构图叠加。',
         'CHROME / OIL only. How strongly density differences tilt the surface. 0 = flat mirror, higher = deeper ripples and sharper highlights.':
             '仅液态铬 / 油膜。密度差异使表面倾斜的程度。0 = 平面镜,越高 = 起伏越深、高光越锐利。',
         'CHROME / OIL only. How much of the palette color the surface keeps. 0 = pure silver / pure interference colors, 1 = fully tinted by the dye.':
             '仅液态铬 / 油膜。表面保留多少调色板颜色。0 = 纯银色 / 纯干涉色,1 = 完全染上染料的颜色。',
+
+        'How the picture is laid out. PLAIN = as the mode draws it. MIRROR = seen through a kaleidoscope that turns slowly. PUSH = you fly into it: the whole picture keeps growing towards you, faster on every kick. Works with every mode, material and filter.':
+            '画面怎样铺在屏幕上。原样 = 模式本来的样子。镜像 = 透过一个慢慢转动的万花镜看。向前推进 = 朝画面里飞:整个画面不断迎面放大,每个底鼓都会快一下。可与任意模式、材质和滤镜叠加。',
+        'MIRROR only. How many times the picture repeats round the middle, each time with its mirror image.':
+            '仅镜像。画面绕中心重复多少次,每次都带着自己的镜像。',
+        'How fast the mirrors turn, or how fast the picture comes towards you. 0 = the mirrors stand still / nothing moves.':
+            '镜面转动的速度,或画面迎面而来的速度。0 = 镜面静止 / 画面不动。',
 
         'How splat colors are picked. FULL = each band uses its anchor hue, splats span the rainbow. SINGLE = every splat picks a hue around Base hue with ±Hue range jitter. MONO = saturation forced to 0, only brightness varies — black/white/grey.':
             '喷溅颜色的选择方式。全彩 = 每个频段使用各自的色相,跨越彩虹。单色 = 每次喷溅围绕基础色相在 ±色相范围内浮动。黑白 = 饱和度强制为 0,只有亮度变化。',
@@ -6092,6 +6553,12 @@ const PANEL_SCHEMA = [
     {
         title: 'Effects',
         items: [
+            { type: 'range',  label: 'Brightness',       min: 0.1, max: 10, step: 0.05,
+              tip: 'How bright the dye is shown. Every mode has its own value. Bright parts keep their shape and color however far this goes up.',
+              get: () => config.BRIGHTNESS, set: v => config.BRIGHTNESS = +v },
+            { type: 'range',  label: 'Highlights',       min: 0,   max: 1, step: 0.01,
+              tip: 'How far the very brightest parts pale towards white. 0 = they stay in full color.',
+              get: () => config.HIGHLIGHTS, set: v => config.HIGHLIGHTS = +v },
             { type: 'toggle', label: 'Shading',
               tip: 'Adds fake lighting based on color gradients — makes the fluid look 3D. Off = flat, off-trippy.',
               get: () => config.SHADING, set: v => { config.SHADING = v; updateKeywords(); } },
@@ -6119,9 +6586,9 @@ const PANEL_SCHEMA = [
         title: 'Material',
         items: [
             { type: 'select', label: 'Material',
-              options: ['DEFAULT', 'CHROME', 'OIL'],
-              tip: 'How the dye is turned into a picture. DEFAULT = glowing pigment (uses Shading, Bloom and Sunrays). CHROME = liquid metal: density becomes a surface that mirrors a studio environment. OIL = oil slick: iridescent interference colors follow the film thickness. CHROME and OIL ignore Shading, Bloom and Sunrays, and combine with any filter.',
-              get: () => SURFACES[config.MATERIAL] ? config.MATERIAL : 'DEFAULT',
+              options: MATERIALS,
+              tip: 'How the dye is turned into a picture. DEFAULT = glowing pigment (uses Shading, Bloom and Sunrays). CHROME = liquid metal: density becomes a surface that mirrors a studio environment. OIL = oil slick: iridescent interference colors follow the film thickness. CHROME and OIL ignore Shading, Bloom and Sunrays. PAPER = ink on xuan paper: the more dye, the more ink; Brightness sets how heavy it is. All of them combine with any filter and composition.',
+              get: materialName,
               set: v => { config.MATERIAL = v; applyMaterial(); } },
             { type: 'range', label: 'Relief', min: 0, max: 12, step: 0.1,
               tip: 'CHROME / OIL only. How strongly density differences tilt the surface. 0 = flat mirror, higher = deeper ripples and sharper highlights.',
@@ -6129,6 +6596,22 @@ const PANEL_SCHEMA = [
             { type: 'range', label: 'Tint', min: 0, max: 1, step: 0.01,
               tip: 'CHROME / OIL only. How much of the palette color the surface keeps. 0 = pure silver / pure interference colors, 1 = fully tinted by the dye.',
               get: () => config.MATERIAL_TINT, set: v => config.MATERIAL_TINT = +v },
+        ],
+    },
+    {
+        title: 'Composition',
+        items: [
+            { type: 'select', label: 'Composition',
+              options: COMPOSITIONS,
+              tip: 'How the picture is laid out. PLAIN = as the mode draws it. MIRROR = seen through a kaleidoscope that turns slowly. PUSH = you fly into it: the whole picture keeps growing towards you, faster on every kick. Works with every mode, material and filter.',
+              get: compositionName,
+              set: v => { config.COMPOSITION = v; applyComposition(); } },
+            { type: 'range', label: 'Mirrors', min: 2, max: 12, step: 1,
+              tip: 'MIRROR only. How many times the picture repeats round the middle, each time with its mirror image.',
+              get: () => config.MIRRORS, set: v => config.MIRRORS = +v },
+            { type: 'range', label: 'Composition speed', min: 0, max: 3, step: 0.05,
+              tip: 'How fast the mirrors turn, or how fast the picture comes towards you. 0 = the mirrors stand still / nothing moves.',
+              get: () => config.COMPOSITION_SPEED, set: v => config.COMPOSITION_SPEED = +v },
         ],
     },
     {
@@ -6499,7 +6982,7 @@ const SWIRL_STORAGE_KEY = 'swirl-settings-v1';
 
 function captureSettings () {
     return {
-        version: 1,
+        version: 2,
         config: { ...config },
         AUDIO: { ...AUDIO },
         PALETTE: { ...PALETTE },
@@ -6535,7 +7018,14 @@ function applySettings (s) {
         let n = s.currentPresetName;
         if (n === 'RAIN') n = 'BLINK';
         if (n === 'DEFAULT') n = 'RAINBOW';
+        // version 1: the page opened with what is FLOW now, under the name of SMOKE; and the modes had no
+        // brightness of their own (see PRESETS)
+        if (n === 'SMOKE' && s.currentTrajectory === 'ANCHORS' && !(s.version > 1)) n = 'FLOW';
         currentPresetName = PRESETS[n] ? n : 'RAINBOW';
+        if (!s.config || s.config.BRIGHTNESS == null) {
+            config.BRIGHTNESS = PRESETS[currentPresetName].BRIGHTNESS;
+            config.HIGHLIGHTS = PRESETS[currentPresetName].HIGHLIGHTS;
+        }
     }
     return true;
 }
@@ -6550,6 +7040,7 @@ function syncUIFromState () {
     });
     applyFilter();   // also re-syncs the .filters tab bar active state
     applyMaterial(); // same for the .materials tab bar
+    applyComposition();
     setSurround(AUDIO.SURROUND);     // the switch beside autoplay
     refreshPanel();  // re-syncs every panel slider / toggle / select
 }
@@ -6634,9 +7125,9 @@ window.addEventListener('DOMContentLoaded', () => {
 
     // Hydrate any user-saved snapshot on top of the factory baseline
     // (which now lives in the top-of-file `config`/`AUDIO`/`filterState`
-    // literals + `currentPresetName = 'SMOKE'`). We deliberately do NOT
-    // call applyPreset('DEFAULT') here — that would clobber the literal
-    // values with the DEFAULT preset's canonical numbers.
+    // literals + `currentPresetName = 'FLOW'`, whose preset has the same
+    // numbers). We deliberately do NOT call applyPreset() here — it would
+    // undo what was saved.
     loadSettingsFromStorage();
 
     // Sync DOM / shaders to whatever the resolved state is
@@ -7241,6 +7732,17 @@ window.addEventListener('DOMContentLoaded', () => {
         });
     });
     applyMaterial();
+
+    // Composition tab bar — the same again, with config.COMPOSITION
+    document.querySelectorAll('.compositions button').forEach(btn => {
+        btn.addEventListener('click', () => {
+            setAutoplay(false);
+            config.COMPOSITION = btn.dataset.composition;
+            applyComposition();
+            refreshPanel();
+        });
+    });
+    applyComposition();
 
     // Auto-start the default microphone on page load — no source-picker
     // overlay. The browser shows its native permission prompt the first
