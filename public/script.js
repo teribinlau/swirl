@@ -1512,6 +1512,8 @@ let stageView = null;
 // The pond (see WATER), for the same reason: the first frame is drawn before that section is reached.
 let water = null;           // { field, drops, amount, since, wet }: made when the first drop falls
 let waterDisplay = null;    // whether the display shader links with the water in it (found out once)
+// The liquid rings on the screen (see LIQUID): a mode's own, and any whose mode has just been left.
+const liquids = [];
 
 updateKeywords();
 initFramebuffers();
@@ -1528,6 +1530,7 @@ function update () {
     if (resizeCanvas())
         initFramebuffers();
     applyInputs();
+    liquidTend(dt);
     if (!config.PAUSED)
         step(dt);
     lastStepDt = config.PAUSED ? 0 : dt;
@@ -1674,6 +1677,7 @@ function renderScene (target) {
         drawSurface(target, surface);
     else
         drawDisplay(target);
+    drawLiquids(target);
 }
 
 // Select (and on first use compile) a Material variant. Returns false if it
@@ -2268,6 +2272,8 @@ const RHYTHM_RANGES = [
 const RHYTHM_MIN_DB = -120, RHYTHM_MAX_DB = -10;      // the rhythm analyser's window: room for a quiet microphone, headroom for a loud file
 const RHYTHM_HISTORY = 8;                             // spectra kept, to measure a rise over ~30 ms at any frame rate
 const RHYTHM_REACH = 0.016;                           // how far below the loudest range a range is still followed (36 dB)
+const TONES = 12;                                     // pitch ranges heard one by one (R.tones): side by side from TONE_LO to TONE_HI,
+const TONE_LO = 180, TONE_HI = 2000;                  // between three and four semitones each
 const RHYTHM_AMP = new Float32Array(256);             // analyser byte -> linear amplitude
 for (let i = 0; i < 256; i++) RHYTHM_AMP[i] = Math.pow(10, (RHYTHM_MIN_DB + i * (RHYTHM_MAX_DB - RHYTHM_MIN_DB) / 255) / 20);
 const RHYTHM_SILENCE = RHYTHM_AMP[0];
@@ -2280,6 +2286,10 @@ class Rhythm {
             k1: Math.min(binCount - 1, Math.round(r.hi / binHz)),
         }));
         [this.low, this.mid, this.high, this.bass] = this.ranges;
+        this.tones = Array.from({ length: TONES }, (_, i) => {
+            const edge = j => Math.round(TONE_LO * Math.pow(TONE_HI / TONE_LO, j / TONES) / binHz);
+            return { k0: edge(i), k1: Math.max(edge(i), edge(i + 1) - 1) };
+        });
         this.history = [];
         for (let i = 0; i < RHYTHM_HISTORY; i++) this.history.push(new Uint8Array(binCount));
         this.reset();
@@ -2294,6 +2304,8 @@ class Rhythm {
             r.last = -1e9;              // time of the last hit, ms
             r.struck = false; r.hit = 0; r.strength = 0; r.env = 0; r.level = 0;
         }
+        for (const t of this.tones) { t.rise = 0; t.own = 0; t.mean = 0.05; t.last = -1e9; t.hit = 0; t.env = 0; }
+        this.tonePeak = RHYTHM_SILENCE; // the loudest note lately
         for (const h of this.history) h.fill(0);
         this.head = 0;
         this.t = -1;                    // time of the last update, ms
@@ -2403,6 +2415,39 @@ class Rhythm {
         }
 
         strike(high, high.flux > high.threshold ? high.flux : 0);
+        this.hearTones(bytes, past, presence, factor, release);
+    }
+
+    // The notes. R.tones, from low to high: `hit`, how strong the note is that begins in that pitch range
+    // on this frame (0: none does), and `env`, the same dying away. A note is a line in the spectrum, so
+    // what counts is the bin of the range that rose the most, and only what it rose more than the ranges
+    // around do: a drum lifts them all alike. Of two neighbours the one that rose more has the note.
+    hearTones (bytes, past, presence, factor, release) {
+        const T = this.tones, AMP = RHYTHM_AMP;
+        let loudest = RHYTHM_SILENCE;
+        for (const t of T) {
+            t.rise = 0;
+            for (let k = t.k0; k <= t.k1; k++) {
+                const a = AMP[bytes[k]];
+                t.rise = Math.max(t.rise, a - AMP[past[k]]);
+                loudest = Math.max(loudest, a);
+            }
+        }
+        this.tonePeak = Math.max(loudest, this.tonePeak * release, this.peak * RHYTHM_REACH);
+        const alike = T.map(t => t.rise).sort((a, b) => a - b)[TONES >> 1];
+        let most = 0;
+        for (const t of T) { t.own = Math.max(0, t.rise - 0.8 * alike) / this.tonePeak; most = Math.max(most, t.own); }
+        T.forEach((t, i) => {
+            const threshold = Math.max(0.12, t.mean * 0.8 * factor);
+            t.mean += (Math.min(t.own, threshold * 1.5) - t.mean) * (1 - Math.exp(-this.dt / 0.5));
+            t.env *= Math.exp(-this.dt / 0.2);
+            t.hit = 0;
+            const beside = Math.max(i > 0 ? T[i - 1].own : 0, i < TONES - 1 ? T[i + 1].own : 0);
+            if (t.own < threshold || t.own < 0.45 * most || t.own < beside || this.t - t.last < 110) return;
+            t.last = this.t;
+            t.hit = Math.min(1, 0.25 + 1.5 * t.own) * presence;
+            t.env = Math.max(t.env, t.hit);
+        });
     }
 }
 
@@ -3252,6 +3297,7 @@ class NoteRhythm {
     constructor () {
         this.ranges = RHYTHM_RANGES.map(r => ({ name: r.name, cool: r.cool, release: r.release }));
         [this.low, this.mid, this.high, this.bass] = this.ranges;
+        this.tones = Array.from({ length: TONES }, () => ({ hit: 0, env: 0 }));
         this.mode = 'auto';             // 'auto' (channel 10 = drums), 'drums' or 'keys'
         this.bands = new Array(NUM_BANDS).fill(0);
         this.reset();
@@ -3262,6 +3308,7 @@ class NoteRhythm {
             r.last = -1e9; r.struck = false; r.hit = 0; r.strength = 0; r.env = 0; r.level = 0;
             r.held = new Map();         // note -> velocity of the notes held down in this range
         }
+        for (const t of this.tones) { t.hit = 0; t.env = 0; }
         this.queue = [];
         this.pedal = false; this.sustained = new Set();
         this.t = -1; this.dt = 1 / 60;
@@ -3301,6 +3348,7 @@ class NoteRhythm {
         const dt = this.t < 0 ? 1 / 60 : Math.min(0.1, Math.max(1 / 240, (now - this.t) / 1000));
         this.t = now; this.dt = dt;
         for (const r of this.ranges) { r.struck = false; r.hit = 0; r.env *= Math.exp(-dt / r.release); }
+        for (const t of this.tones) { t.hit = 0; t.env *= Math.exp(-dt / 0.2); }
         this.snareEnv *= Math.exp(-dt / 0.16);
         this.snare = 0; this.drop = false; this.onset = false;
         this.kickGap += dt; this.quiet += dt;
@@ -3327,6 +3375,9 @@ class NoteRhythm {
                 r = note < 48 ? this.low : note < 72 ? this.mid : this.high;
                 strike(r, size);
                 r.held.set(note, v);
+                const place = TONES * Math.log(440 * Math.pow(2, (note - 69) / 12) / TONE_LO) / Math.log(TONE_HI / TONE_LO);
+                const tone = this.tones[Math.max(0, Math.min(TONES - 1, Math.floor(place)))];
+                tone.hit = Math.max(tone.hit, Math.min(1, size)); tone.env = Math.max(tone.env, tone.hit);
                 band = Math.max(0, Math.min(NUM_BANDS - 1, Math.floor((note - 24) / 12)));
             }
             if (r === this.low && r.struck) { this.beat++; this.quiet = 0; }
@@ -3387,6 +3438,11 @@ function mergeRhythms (out, list) {
         o.strength = struck ? struckStrength : strength;
         o.pan = pan; o.wide = wide; o.lean = lean; o.spread = spread; o.even = even; o.sure = sure;
     }
+    const tones = out.tones || (out.tones = Array.from({ length: TONES }, () => ({ hit: 0, env: 0 })));
+    tones.forEach((o, i) => {
+        o.hit = 0; o.env = 0;
+        for (const R of list) { o.hit = Math.max(o.hit, R.tones[i].hit); o.env = Math.max(o.env, R.tones[i].env); }
+    });
     let lead = list[0];
     for (const R of list) if (R.low.last > lead.low.last) lead = R;
     out.snare = Math.max(...list.map(R => R.snare));
@@ -3604,6 +3660,12 @@ const TRAJECTORY = {
         // a fallback if another code path consumes the trajectory directly.
         const ang = Math.random() * Math.PI * 2;
         return { x: 0.5, y: 0.5, dx: Math.cos(ang), dy: Math.sin(ang) };
+    },
+    BOUNCE: (i, t) => {
+        // BOUNCE is played by its rig; this is a stand-in for it where the rigs cannot run: six drops
+        // that leap along the lower half of the screen, each at its own pace.
+        const u = (t * (0.8 + 0.07 * i) + i * 0.17) % 1;
+        return { x: 0.2 + 0.12 * i, y: 0.25 + 2.2 * u * (1 - u), dx: 0, dy: 1 - 2 * u };
     },
 };
 
@@ -3885,7 +3947,7 @@ function audioBurst (amount, audio, gain) {
 // body. The frame of the hit is the frame with the most new light and the
 // hardest push: a column of smoke stands in the air at once, a brush stroke is
 // half drawn, a ripple begins as a flash. What follows carries that motion on
-// towards the next hit. Each of the nine answers the drums in its own way:
+// towards the next hit. Each of the ten answers the drums in its own way:
 //
 //            kick / bass note        snare / a mid note            hats
 //   SMOKE    the centre cannon       the outer pair, a gust back   two small vents tick
@@ -3898,6 +3960,8 @@ function audioBurst (amount, audio, gain) {
 //   KALEIDO  a ring of petals        petals folded in / beads      glitter at the rim
 //   COMET    a bright meteor         one that bursts / a faint one sparks
 //   PULSE    a ring out              a ring in / a short ring      a quick ripple
+//   BOUNCE   the ring is stamped on  the ring turns / one drop     they glint
+//                                    leaps for it
 //
 // and each keeps a quiet bed going from the sustained levels, so music without
 // drums still moves; the bed ducks under every kick, the way a mix does. With no
@@ -4558,10 +4622,768 @@ function waterUniforms (uniforms, unit) {
     }
 }
 
+// ============================================================
+// BEAT CLOCK — where the music is between its beats, for what has to land on
+// them (see RIGS.BOUNCE). It keeps the hits of the last eight seconds: the
+// spacing at which they repeat best is the beat, and where in it they pile up
+// is where it falls. `at` counts beats, a whole number on each. It never
+// jumps: it is drawn towards the music a little at a time, and through a
+// passage nobody drums in it runs on by itself.
+// ============================================================
+class BeatClock {
+    constructor () {
+        this.hits = new Float32Array(512);      // how much was struck in each sixtieth of a second, written round and round
+        this.marks = new Float32Array(512);     // the same for what marks the beat: kicks and snares
+        this.slot = 0;                          // the sixtieth being written
+        this.beat = 0.5;                        // seconds from one beat to the next
+        this.at = 0;
+        this.owed = 0;                          // how far it still has to be drawn, in beats
+        this.next = 0;                          // when it works the beat out again, s
+        this.sure = 0;                          // how often in a row it found the beat it has
+        this.rival = 0; this.wins = 0;          // another that has looked better of late, and how often in a row
+    }
+
+    // t: seconds. R: the rhythm it follows.
+    hear (t, dt, R) {
+        const N = this.hits.length, slot = Math.floor(t * 60);
+        if (slot < this.slot || slot - this.slot > N) { this.hits.fill(0); this.marks.fill(0); this.slot = slot; this.next = t; }
+        while (this.slot < slot) { this.slot++; this.hits[this.slot % N] = this.marks[this.slot % N] = 0; }
+        this.hits[slot % N] += Math.min(1.3, R.low.hit) + 0.7 * Math.min(1.3, R.mid.hit) + 0.35 * Math.min(1, R.high.hit);
+        this.marks[slot % N] += Math.pow(Math.min(1.3, R.low.hit), 2) + 0.8 * Math.min(1.3, R.snare) + 0.1 * Math.min(1, R.high.hit);
+        if (t >= this.next) { this.next = t + 0.25; this.listen(); }
+        const pull = this.owed * (1 - Math.exp(-dt / 0.35));
+        this.owed -= pull;
+        this.at += dt / this.beat + pull;
+    }
+
+    listen () {
+        const N = this.hits.length, again = new Float32Array(388);
+        // newest first, each hit spread over its neighbours: nobody plays to a sixtieth of a second
+        const lately = from => {
+            const hit = k => k < 0 || k >= N ? 0 : from[(this.slot - k + 2 * N) % N];
+            return Float32Array.from({ length: N }, (_, k) => 0.5 * hit(k) + 0.25 * (hit(k - 1) + hit(k + 1)));
+        };
+        const x = lately(this.hits), marks = lately(this.marks);
+        const between = (a, k) => { const i = Math.floor(k), f = k - i; return a[i] * (1 - f) + a[i + 1] * f; };
+        // how well the hits repeat after so many sixtieths, and so how good a beat of that length is: the music comes back
+        // after one, two, four and eight of them, its kicks and snares above all, and most of it is played near 120 a minute
+        for (let lag = 0; lag < 388; lag++) {
+            for (let k = 0; k + lag < N; k++) again[lag] += x[k] * x[k + lag] + 2 * marks[k] * marks[k + lag];
+            again[lag] *= N / (N - lag);
+        }
+        if (again[0] < 1) return;
+        const good = b => (1.8 * between(again, b) + 1.3 * between(again, 2 * b) + between(again, 4 * b) + between(again, 8 * b)) * Math.exp(-0.5 * Math.pow(Math.log2(b / 30) / 0.95, 2));
+        const search = (from, to, step) => { let best = from, most = -1; for (let b = from; b <= to; b += step) { const g = good(b); if (g > most) { most = g; best = b; } } return { b: best, g: most }; };
+        const any = search(24, 48, 0.25), same = search(this.beat * 60 * 0.97, Math.min(49, this.beat * 60 * 1.03), 0.05);
+        if (any.g < 0.5 * again[0]) return;                 // no beat to be made out
+        // the one it has, or another if that is clearly better, and stays so for a second and a half where it had been sure of its own
+        let b = same.b;
+        if (same.g > 0.85 * any.g) { this.sure++; this.wins = 0; this.beat += (b / 60 - this.beat) * 0.3; }
+        else {
+            this.wins = Math.abs(any.b / this.rival - 1) < 0.04 ? this.wins + 1 : 1; this.rival = any.b;
+            if (this.sure >= 8 && this.wins < 6) return;
+            b = search(any.b - 0.5, any.b + 0.5, 0.05).b;
+            this.beat = b / 60; this.sure = this.wins = 0;
+        }
+        // where in it they pile up, `ago` being how long since the last beat fell; for the place it has now, a little less will do
+        const pile = o => { let sum = 0; for (let k = o, w = 1; k < N - 1; k += b, w *= 0.9) sum += w * between(marks, k); return sum; };
+        const now = this.at + this.owed;
+        let ago = (now - Math.floor(now)) * b, most = 1.25 * Math.max(pile(ago), pile(Math.max(0, ago - 1)), pile(ago + 1));
+        const here = ago;
+        for (let o = 0; o < b; o += 0.5) { const sum = pile(o), near = Math.abs(o - here) < 2; if (sum * (near ? 1.25 : 1) > most) { most = sum * (near ? 1.25 : 1); ago = o; } }
+        const off = ago / b - now;
+        this.owed += 0.5 * (off - Math.round(off));
+    }
+}
+
+// ============================================================
+// LIQUID — the ring the Bounce mode plays on.
+//
+// A ring of liquid lies on a black mirror, and twelve drops leap out of it.
+// Each draws a neck up behind it, which grows thin and parts: the drop pulls
+// its end of it in, the stump falls back. On the way down it trails a long
+// tail; it falls into the ring and is gone in it, and the wave it makes runs
+// round the ring both ways.
+//
+// Everything is one liquid, so nothing here ever jumps. A drop follows a path
+// that is smooth all the way, through the ring included (leap). Whatever
+// happens to it — a kick, a note, a turn of the ring, a new start — gives it a
+// new path, or a higher one, and it is eased over from where it is and from
+// the speed it has (ease). Its tail, the stump, the ring and its own wobble
+// are springs that follow after.
+//
+// It is drawn over the picture of the fluid as solid things in front of a
+// camera: the floor, then each drop with its twelfth of the ring, from the
+// back to the front, then the spray (liquidDraw). A pixel finds the surface by
+// walking along its ray until it meets it (liquidDropSource). What the drops
+// do to the fluid — the mist over the ring — is up to the rig.
+//
+// Lengths are in radii of the ring; x goes to the right, y up from the floor,
+// z towards the viewer. A place on the ring is a turn, 0..1.
+// ============================================================
+const LIQUID = {
+    DROPS: TONES,           // one for each pitch range
+    CELLS: 128,             // places round the ring its height is kept at
+    DROP: 0.088,            // radius of a drop at rest
+    RIM: 0.044,             // half the width of the ring
+    LEVEL: 0.028,           // how high it stands when it is calm
+    TALL: 0.30,             // the highest a wave in it can stand
+    EYE: 6.5,               // how far off the camera is
+    UNDER: 0.17,            // seconds a drop is gone in the ring between two leaps
+    WAVES: 16,              // rings on the floor at a time, at most
+    BEADS: 24,              // drops of spray at a time, at most
+};
+
+const stepUp = (a, b, x) => { const u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
+// Draws o[x], which moves with speed o[v], to `to`: as fast as it can without shooting past. quick: 1 / seconds.
+function ease (o, x, v, to, quick, dt) {
+    const e = Math.exp(-quick * dt), d = o[x] - to, k = (o[v] + quick * d) * dt;
+    o[x] = to + (d + k) * e;
+    o[v] = (o[v] - quick * k) * e;
+}
+// The height of a leap, 1 at the top. u: 0..1 through it, the first `under` of it spent in the ring. Its speed never jumps.
+function leap (u, under) {
+    const up = 0.54;                            // the way up takes a little longer than the way down
+    if (u >= under) {
+        const w = (u - under) / (1 - under), s = w < up ? 1 - w / up : (w - up) / (1 - up);
+        return 1 - s * s;
+    }
+    const w = u / under, fall = 2 * under / ((1 - up) * (1 - under)), rise = 2 * under / (up * (1 - under));      // the speeds it comes with and has to leave with
+    return -fall * w * (1 - w) * (1 - w) - rise * w * w * (1 - w);
+}
+
+function newLiquid () {
+    const drops = [];
+    for (let i = 0; i < LIQUID.DROPS; i++) drops.push({
+        i, leaps: 16 + Math.min(i, LIQUID.DROPS - i),       // how many it makes in 32 beats: neighbours differ by one, all the way round
+        y: -0.13, vy: 0,                                    // its height and speed
+        off: 0, offV: 0, moved: false,                      // how far it still is from its path; whether the path has just changed under it
+        goal: 0, high: 0, highV: 0,                         // how high its leaps are to go, and go
+        shift: 0,                                           // how far it is out of the common count, in leaps: it leapt for a note
+        call: 0, light: 0,                                  // what a note still asks of it; how much it glows
+        held: false, slip: 0, slipTop: 0, part: 0.5,        // whether a neck still ties it to the ring; at what height that parts
+        neck: 0, end: 1,                                    // how thick the neck is; how round the loose end
+        tail: -0.13, tailV: 0, top: 0, topV: 0,             // heights of its tail, and of the stump on the ring
+        wobble: 0, wobbleV: 0, sunk: 1, turn: 0, turnV: 0,
+        hx: 0, hz: 0, tx: 0, tz: 0, sx: 0, sz: 0,           // how far head, tail and stump are from its place in the ring
+        size: 1, next: 1,                                   // how much liquid is in it, and will be in its next leap
+        seed: (i * 0.618) % 1,
+    });
+    return {
+        drops, clock: new BeatClock(), beat: 0.5, start: 0, turn: 0, turnV: 0, turnTo: 0, drift: 0.04, pump: 0, pumpV: 0, flash: 0, glint: 0,
+        ring: new Float32Array(LIQUID.CELLS), ringV: new Float32Array(LIQUID.CELLS), waves: [], beads: [], stamped: null,
+        bytes: new Uint8Array(LIQUID.CELLS * 4), texture: null, look: null, view: null, show: 0, silent: 9, fed: false, landed: [],
+    };
+}
+
+// How the ring lies in a picture of this shape: where its middle is, how long its radius is (in heights of the
+// picture), how far the camera looks down on it, and how much taller things are drawn where there is height to spare.
+function liquidLook (aspect) {
+    const unit = Math.min(0.47, 0.405 * aspect), tall = Math.min(2, Math.max(1, 0.49 / unit));
+    return { unit, tall, aspect, x: 0.5, y: 0.27 + 0.05 * (tall - 1), pitch: 0.32 + 0.12 * (tall - 1), size: LIQUID.DROP * (1 + 0.25 * (tall - 1)) };
+}
+// A point of the scene on the plane through the middle of the ring, as the camera sees it, and how much nearer it is than that.
+function liquidSee (look, x, y, z) {
+    const s = Math.sin(look.pitch), c = Math.cos(look.pitch), b = y - LIQUID.EYE * s, d = z - LIQUID.EYE * c, near = -LIQUID.EYE / (b * s + d * c);
+    return [x * near, (b * c - d * s) * near, near];
+}
+// The same in fractions of the picture, for the dye.
+function liquidPlace (look, x, y, z) {
+    const p = liquidSee(look, x, y, z);
+    return [look.x + p[0] * look.unit / look.aspect, look.y + p[1] * look.unit, p[2]];
+}
+
+// The ring is pushed at a place: by how much, how wide (radians), and what of it: its height or its speed.
+function ringPush (field, turn, amount, wide) {
+    const n = LIQUID.CELLS, at = turn * n, s = wide / 6.2832 * n, r = Math.ceil(3 * s);
+    for (let k = -r; k <= r; k++) {
+        const c = Math.round(at) + k, d = (c - at) / s;
+        field[((c % n) + n) % n] += amount * Math.exp(-0.5 * d * d);
+    }
+}
+function floorWave (L, x, z, from, speed, life, strong, turn, wide) {
+    if (L.waves.length >= LIQUID.WAVES) L.waves.shift();
+    const w = { x, z, r: from, speed, life, strong, turn, wide, age: 0 };
+    L.waves.push(w);
+    return w;
+}
+function bead (L, x, y, z, vx, vy, vz, r, turn) {
+    if (L.beads.length >= LIQUID.BEADS) L.beads.shift();
+    L.beads.push({ x, y, z, vx, vy, vz, r, turn, age: 0 });
+}
+
+// One frame of it. play: what the music does. rest: how high the drops leap by themselves (0: they stay in the ring),
+// lift: how much more for the kicks, notes: what the notes may add, busy: how much there is a beat to keep to (0..1); and what
+// happens on this frame: kick, snare, hat (how hard), drop, tones.
+function liquidMove (L, dt, play) {
+    const n = LIQUID.DROPS, { tall, size } = L.look;
+    L.landed.length = 0;
+    // the beat it moves by: that of its clock, and if the clock has found another, all drops go over to it
+    if (Math.abs(L.clock.beat / L.beat - 1) > 0.03) { L.beat = L.clock.beat; for (const d of L.drops) d.moved = true; }
+    const beat = L.beat += (L.clock.beat - L.beat) * (1 - Math.exp(-dt / 0.5));
+    if (play.drop) {
+        // all start again together, now
+        L.clock.at = L.start = Math.round(L.clock.at); L.clock.owed = 0;
+        for (const d of L.drops) { d.shift = 0; d.moved = true; }
+    }
+    if (play.kick > 0) {
+        // the ring is stamped on: it springs, light runs out over the floor and in, and the drops are flung higher
+        L.pumpV += 1.6 * play.kick;
+        L.flash = Math.min(1.3, L.flash + play.kick);
+        if (play.stamp || !L.stamped) L.stamped = [floorWave(L, 0, 0, 1, 2.2, 0.9, 0, -1, 0.05), floorWave(L, 0, 0, 1, -1.8, 0.75, 0, -1, 0.04)];
+        L.stamped[0].strong += 0.55 * play.kick; L.stamped[1].strong += 0.40 * play.kick;
+        for (const d of L.drops) { d.wobbleV -= 4 * play.kick; ringPush(L.ringV, d.i / n, 0.42 * play.kick, 0.09); }
+    }
+    if (play.snare > 0) L.turnTo += 1 / n;
+    L.flash *= Math.exp(-dt / 0.14);
+    L.glint = Math.max(play.hat, L.glint * Math.exp(-dt / 0.10));
+    L.pumpV += (-170 * L.pump - 12 * L.pumpV) * dt; L.pump += L.pumpV * dt;
+    L.drift += 0.012 * dt;
+    ease(L, 'turn', 'turnV', L.turnTo, 9, dt);
+    const round = 1 + 0.35 * L.pump, slowest = 2 * beat - LIQUID.UNDER;
+
+    for (const d of L.drops) {
+        const time = 32 / d.leaps * beat, under = LIQUID.UNDER / time, reach = 1.1 * Math.pow((time - LIQUID.UNDER) / slowest, 1.05);      // the longer leaps go higher
+        const through = (at, shift) => { const u = d.leaps * (at - L.start) / 32 + shift + under; return u - Math.floor(u); };       // 0..1 through its leap
+        const R = size * d.size;
+        let u = through(L.clock.at, d.shift);
+
+        // a note calls its drop: one in the ring, or still tied to it while nothing else keeps it to the beat, leaps at once;
+        // one on its way up goes higher; one on its way down does so the next time
+        const note = play.tones ? play.tones[d.i].hit : 0;
+        if (note > 0) {
+            d.call = Math.max(d.call, note); d.light = Math.max(d.light, note);
+            d.wobbleV -= 4 * note;
+            ringPush(L.ringV, d.i / n, 0.3 * note, 0.10);
+            if (u < under || (play.busy < 0.5 && (d.held || d.y < 2 * R))) { d.shift += under - u; d.moved = true; u = under; }
+        }
+        d.light *= Math.exp(-dt / 0.22);
+        d.shift -= (d.shift - Math.round(d.shift)) * play.busy * (1 - Math.exp(-dt / 3));       // back into the common count
+
+        // how high: changed for the better while it rises, and for the worse only while it is in the ring
+        const best = play.rest * reach + play.lift * L.flash * play.busy * reach + play.notes * Math.sqrt(d.call), goal = best < 0.24 ? 0 : tall * Math.min(1.12, best);       // a drop that would hardly show its head stays in
+        if (u <= under || (goal > d.goal && d.vy > 0)) d.goal = goal;
+        if (u >= under && d.vy < 0) d.call *= Math.exp(-dt / 0.15);
+        ease(d, 'high', 'highV', d.goal, 15, dt);
+        const down = 1.7 * R * (1 - stepUp(0.02, 0.2, d.high));                                  // with no leap to make it stays under
+        const path = v => d.high * leap(v, under) - down;
+        if (d.moved) {
+            // on another path now: what it was off that path a frame ago, in height and in speed, is what is left to ease away
+            const past = path((u - dt / time + 1) % 1);
+            d.off = d.y - past; d.offV = d.vy - (path(u) - past) / dt;
+            d.moved = false;
+        }
+        ease(d, 'off', 'offV', 0, 11, dt);
+        const y = path(u) + d.off, vy = (y - d.y) / dt, was = d.y;
+        d.y = y; d.vy = vy;
+
+        // its place in the ring; in the air it comes round after the ring
+        const at = (d.i / n + L.turn + L.drift) * 6.283185, x = Math.cos(at) * round, z = Math.sin(at) * round;
+        ease(d, 'turn', 'turnV', L.turn, 26 - 15 * stepUp(0, 0.6, y), dt);
+        const own = (d.i / n + d.turn + L.drift) * 6.283185;
+        d.hx = Math.cos(own) * round - x; d.hz = Math.sin(own) * round - z;
+
+        // the neck and the tail
+        if (!d.held && was <= 0 && y > 0 && vy > 0) { d.held = true; d.slip = d.tail - 0.34 * y; d.slipTop = d.top - 0.34 * y; }
+        if (d.held && y <= 0) d.held = false;
+        if (d.held) {
+            const waist = 0.34 * y, part = Math.min(0.95 * tall, Math.max(0.42, 0.9 * d.goal));
+            d.part += (part - d.part) * (1 - Math.exp(-dt / 0.06));
+            d.slip *= Math.exp(-dt / 0.03); d.slipTop *= Math.exp(-dt / 0.03);
+            d.tailV = (waist + d.slip - d.tail) / dt; d.tail = waist + d.slip;
+            d.topV = 0.34 * vy; d.top = waist + d.slipTop;
+            d.neck = R * (0.05 + 0.62 * Math.pow(1 - Math.min(1, y / d.part), 0.9) + 0.33 * (1 - stepUp(1.2 * R, 4 * R, y))); d.end = 0.25;
+            d.tx = d.sx = 0.3 * d.hx; d.tz = d.sz = 0.3 * d.hz;
+            if (y >= d.part) {
+                // it parts, and leaves a small drop hanging where it was thinnest
+                d.held = false; d.wobbleV += 9; d.topV = 0.2 * vy;
+                bead(L, x + d.tx, waist + 0.03, z + d.tz, 0, 0.42 * vy, 0, 0.22 * R, d.i / n);
+            }
+        }
+        if (!d.held) {
+            d.neck = 0;
+            const loose = 6.8 + 8 * stepUp(-0.8, 0.8, vy), quick = loose + (24 - loose) * stepUp(-0.02, R, -y);       // up it catches up soon, down it trails, and in the ring it is gone
+            for (let k = 0; k < 4; k++) {
+                const h = dt / 4;
+                d.tailV += (quick * quick * (y - d.tail) - 1.04 * quick * d.tailV) * h; d.tail += d.tailV * h;
+                d.topV -= (12 + 2.5 * d.topV) * h; d.top += d.topV * h;
+                if (d.top < 0) { d.top = 0; d.topV = 0; }
+            }
+            d.end += (1 - d.end) * (1 - Math.exp(-dt / 0.09));
+            const k = 1 - Math.exp(-dt / 0.06), g = Math.exp(-dt / 0.12);
+            d.tx += (d.hx - d.tx) * k; d.tz += (d.hz - d.tz) * k; d.sx *= g; d.sz *= g;
+        }
+        // it quivers; with its tail drawn in it wants to be flat, so it is squashed at the top and springs back as it falls
+        const flat = d.held ? 0 : 0.6 * Math.exp(-Math.pow((y - d.tail) / (2.4 * R), 2)) * stepUp(0, 3 * R, y);
+        for (let k = 0; k < 4; k++) { const h = dt / 4; d.wobbleV += (400 * (flat - d.wobble) - 7 * d.wobbleV) * h; d.wobble += d.wobbleV * h; }
+
+        // what falls into the ring swells it, what leaves takes that along
+        const sunk = stepUp(-R, R, -y);
+        if (sunk !== d.sunk) ringPush(L.ring, d.i / n, (sunk - d.sunk) * 0.034, 0.11);
+        d.sunk = sunk;
+        d.size += (d.next - d.size) * sunk * (1 - Math.exp(-dt / 0.03));
+        if (was > 0.6 * R && y <= 0.6 * R && vy < -0.4) {
+            const hard = Math.min(1.2, -vy / 4);
+            ringPush(L.ringV, d.i / n, 0.55 * hard, 0.10);
+            floorWave(L, x, z, 0.04, 1.0, 0.55, 0.65 * hard, d.i / n, 0.035);
+            const some = v => (d.seed * v[0] + v[1]) % 1;
+            for (let k = 0, m = 2 + Math.round(3 * hard); k < m; k++) {
+                const a = 6.2832 * (d.seed + k / m), out = 0.25 + 0.35 * some([7, k * 0.37]);
+                bead(L, x + Math.cos(a) * R, 0.05, z + Math.sin(a) * R, Math.cos(a) * out, (1.0 + 1.1 * some([3, k * 0.61])) * hard, Math.sin(a) * out, R * (0.10 + 0.12 * some([5, k * 0.43])), d.i / n);
+            }
+            d.seed = (d.seed + 0.37) % 1;
+            d.next = 0.84 + 0.34 * d.seed;
+            L.landed.push({ x, z, hard, turn: d.i / n });
+        }
+    }
+
+    // the ring: every place is pulled towards its neighbours and back to level, so a swell runs off both ways
+    const N = LIQUID.CELLS, f = L.ring, v = L.ringV, speed = 1.5 * N / 6.2832, steps = Math.max(1, Math.ceil(speed * dt / 0.8)), h = dt / steps, keep = Math.exp(-2.6 * h);
+    for (let s = 0; s < steps; s++) {
+        const pull = f.map((a, k) => f[(k + 1) % N] + f[(k + N - 1) % N] - 2 * a);
+        for (let k = 0; k < N; k++) { v[k] = (v[k] + (speed * speed * pull[k] - 14 * f[k]) * h) * keep; f[k] += v[k] * h + 0.06 * pull[k]; }
+    }
+    for (let k = 0; k < N; k++) {
+        const x = 255 * Math.min(0.999, Math.max(0.03, (LIQUID.LEVEL + f[k]) / LIQUID.TALL));
+        L.bytes[k * 4] = Math.floor(x); L.bytes[k * 4 + 1] = Math.round((x % 1) * 255); L.bytes[k * 4 + 3] = 255;
+    }
+    for (const w of L.waves) { w.age += dt; w.r += w.speed * dt; }
+    L.waves = L.waves.filter(w => w.age < w.life);
+    for (const b of L.beads) { b.age += dt; b.vy -= 6 * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt; }
+    L.beads = L.beads.filter(b => b.y > 0);
+}
+
+// ---- how it is drawn
+
+const liquidVertexSource = `
+    precision highp float;
+    attribute vec2 aPosition;
+    varying vec2 vP;
+    uniform vec4 area;              // the part of the plane through the middle of the ring that is drawn: left, bottom, right, top
+    uniform vec4 frame;             // where that plane is on the screen: the middle of the ring, and how far one radius goes across and up
+    void main () {
+        vP = mix(area.xy, area.zw, aPosition * 0.5 + 0.5);
+        gl_Position = vec4(frame.xy + vP * frame.zw, 0.0, 1.0);
+    }
+`;
+const liquidCommonSource = `
+    precision highp float;
+    precision highp sampler2D;
+    varying vec2 vP;
+    uniform sampler2D uRing;        // the ring's height round it: r + g / 255, 1 standing for LIQUID.TALL
+    uniform vec4 eye;               // the camera: sine and cosine of how far it looks down, how far off it is; one pixel
+    uniform vec4 ink;               // the palette: its first hue, how much of the wheel it covers, saturation; how much of everything shows
+    uniform vec4 rim;               // the ring: radius, half its width, how much light it gives, how far it has turned
+
+    vec3 hue (float h) {
+        vec3 c = clamp(abs(fract(h + vec3(0.0, 0.6667, 0.3333)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
+        return mix(vec3(1.0), mix(c, vec3(1.0), 0.10 + 0.16 * c.b * (1.0 - c.g)), ink.z);          // blue is a dark colour: evened out a little
+    }
+    // the colour of a place on the ring: once round the wheel, or out to the end of a smaller palette and back
+    vec3 pigment (float turn) { return hue(ink.x + (ink.y < 0.99 ? abs(fract(turn) * 2.0 - 1.0) - 0.5 : turn) * ink.y); }
+    // half a step of an 8-bit screen, this way or that: or a faint light would show its steps
+    float grain () { return (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0; }
+    void ray (out vec3 from, out vec3 way) {
+        from = eye.z * vec3(0.0, eye.x, eye.y);
+        way = normalize(vec3(vP.x, vP.y * eye.y - eye.z * eye.x, -vP.y * eye.x - eye.z * eye.y));
+    }
+    float lamp (vec2 q, vec2 size) {
+        q = abs(q) - size;
+        return smoothstep(0.12, -0.05, length(max(q, 0.0)) + min(max(q.x, q.y), 0.0));
+    }
+    // What the liquid mirrors: a dark studio with a long lamp overhead, a tall one to the left that draws a line of light down
+    // every column, and a pale light behind that edges everything.
+    vec3 studio (vec3 r) {
+        vec3 c = 0.5 * mix(vec3(0.02, 0.022, 0.03), vec3(0.42, 0.47, 0.58), smoothstep(-0.4, 1.0, r.y * 0.6 + r.z * 0.5));
+        c += vec3(10.0, 9.9, 9.8) * lamp(r.xz / max(r.y, 0.1) - vec2(-0.10, 0.30), vec2(0.50, 0.10)) * smoothstep(0.3, 0.5, r.y);
+        c += vec3(8.0, 7.9, 7.8) * lamp(vec2(atan(r.x, r.z) + 0.95, r.y - 0.02), vec2(0.07, 0.50));
+        c += vec3(0.9, 0.95, 1.1) * smoothstep(0.5, 0.95, -r.z) * (0.3 + 0.7 * smoothstep(-0.3, 0.5, r.y));
+        return c;
+    }
+`;
+
+// The floor: a black mirror that shows the ring's light on both sides of it and the rings that run over it.
+const liquidFloorSource = liquidCommonSource + `
+    uniform vec4 wave[${LIQUID.WAVES}];     // x and z of its middle, how far it has come, how strong it is
+    uniform vec4 look[${LIQUID.WAVES}];     // the turn that colours it (below 0: each part has the colour of the ring there); how wide it is
+    uniform int waves;
+    void main () {
+        vec3 from, way; ray(from, way);
+        if (way.y > -0.01) discard;
+        vec3 f = from - way * (from.y / way.y);
+        float far = length(f.xz), d = abs(far - rim.x);
+        vec3 tint = pigment(atan(f.z, f.x) / 6.2831853 - rim.w);
+        vec3 c = tint * rim.z * (0.22 * exp(-d * d * 22.0) + 0.10 * exp(-d * 3.0));
+        for (int i = 0; i < ${LIQUID.WAVES}; i++) {
+            if (i >= waves) break;
+            vec2 w = f.xz - wave[i].xy;
+            float r = length(w), x = (r - wave[i].z) / look[i].y;
+            if (abs(x) > 3.0) continue;
+            float crest = max(exp(-x * x) - 0.45 * exp(-(x + 1.5) * (x + 1.5) * 1.3), 0.0);
+            vec3 own = look[i].x < 0.0 ? tint : pigment(look[i].x);
+            c += mix(own, vec3(1.0), 0.25 * crest) * crest * wave[i].w * (0.55 + 0.45 * w.y / max(r, 1e-3));      // brighter on the near side
+        }
+        gl_FragColor = vec4(c * smoothstep(3.4, 1.2, far) * ink.w + grain(), 0.0);
+    }
+`;
+
+// A drop and its share of the ring. The surface is where map() is 0: the distance to the nearest of the parts it is made of,
+// melted into each other where they come close (smin).
+const liquidDropSource = liquidCommonSource + `
+    uniform vec4 spot;              // the drop's place in the ring: x and z, its turn, half its share of the ring (radians)
+    uniform vec4 body;              // heights over the floor: head, tail, top of the stump; how thick the neck between them is (0: it has parted)
+    uniform vec4 form;              // radius of the head; how flat it is (below 0: how tall); how round the loose end is; how much it glows
+    uniform vec4 lean;              // how far from its place in the ring the head is (x, z), and the tail
+    uniform vec4 tip;               // the same for the top of the stump; how much it glints; which way it is squashed askew
+    uniform vec4 skin;              // CHROME and OIL (see SURFACES): how much it is a metal, how much an oil film, how much of its colour it keeps
+
+    const float LOW = ${LIQUID.TALL.toFixed(2)};       // the ring stands no higher
+
+    float smin (float a, float b, float k) {
+        float h = max(k - abs(a - b), 0.0) / k;
+        return min(a, b) - h * h * k * 0.25;
+    }
+    // A horn, round about the axis q.y: r0 thick at 0, r1 at L, with round ends. bend 0: a cone; 1: slender like a trumpet.
+    float horn (vec2 q, float r0, float r1, float L, float bend) {
+        float b = (r0 - r1) / L;
+        if (abs(b) > 0.98) return b > 0.0 ? length(q) - r0 : length(q - vec2(0.0, L)) - r1;         // the small end is inside the big one
+        float a = sqrt(1.0 - b * b), k = dot(q, vec2(-b, a));
+        float cone = k < 0.0 ? length(q) - r0 : k > a * L ? length(q - vec2(0.0, L)) - r1 : dot(q, vec2(a, b)) - r0;
+        if (bend <= 0.0 || q.y < 0.0) return cone;
+        float v = clamp(1.0 - q.y / L, 0.0, 1.0), slope = 2.0 * (r0 - r1) * v / L;
+        float thin = q.y > L ? length(q - vec2(0.0, L)) - r1 : (q.x - r1 - (r0 - r1) * v * v) / sqrt(1.0 + slope * slope);
+        return mix(cone, thin, bend);
+    }
+    float lens (vec2 q, vec2 r) {
+        float k0 = length(q / r), k1 = length(q / (r * r));
+        return k0 * (k0 - 1.0) / max(k1, 1e-4);
+    }
+    // how high the ring stands at a turn: a smooth curve through its cells (a cubic B-spline, in two reads)
+    float ringHeight (float turn) {
+        float x = turn * ${LIQUID.CELLS}.0 - 0.5, i = floor(x), f = x - i, g = 1.0 - f;
+        float b1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0, b3 = f * f * f / 6.0, a = g * g * g / 6.0 + b1;
+        vec2 h = texture2D(uRing, vec2((i - 0.5 + b1 / a) / ${LIQUID.CELLS}.0, 0.5)).xy * a
+               + texture2D(uRing, vec2((i + 1.5 + b3 / (1.0 - a)) / ${LIQUID.CELLS}.0, 0.5)).xy * (1.0 - a);
+        return (h.x + h.y / 255.0) * LOW;
+    }
+    // how far round the ring from the drop's place a point is, in turns
+    float turnAt (vec3 p) {
+        vec2 w = p.xz + spot.xy;
+        float s = (p.z * spot.x - p.x * spot.y) / (length(w) * length(spot.xy));
+        return (s + s * s * s / 6.0) / 6.2831853;
+    }
+    // the drop: a head, and what it draws after it
+    float drop (vec3 p) {
+        float R = form.x;
+        vec3 h = p - vec3(lean.x, body.x, lean.y), d = vec3(lean.z - lean.x, body.y - body.x, lean.w - lean.y);
+        float L = max(length(d), 1e-3);
+        d /= L;
+        float up = dot(h, d), thin = smoothstep(0.0, 7.0 * R, L), held = step(1e-5, body.w);
+        // drawn out, it is slim and long: there is no more liquid in it than before
+        vec3 way = normalize(mix(vec3(0.45 * cos(tip.w), 0.89, 0.45 * sin(tip.w)) * (d.y < 0.0 ? -1.0 : 1.0), d, smoothstep(0.5 * R, 3.0 * R, L)));
+        // flat (which it cannot be with a tail) or tall, it has round ends
+        float along = dot(h, way), squash = max(form.y, 0.0) * (1.0 - smoothstep(R, 3.5 * R, L)), wide = squash + min(form.y, 0.0), lip = 0.35 * R * abs(wide);
+        float head = lens(vec2(length(h - way * along), along), R * vec2((1.0 + 0.7 * wide) * mix(1.0, 0.62, thin), (1.0 - 0.8 * wide) * mix(1.0, 1.30, thin)) - lip) - lip;
+        float end = mix(R * mix(0.60, 0.07, smoothstep(0.0, 6.0 * R, L)) * form.z * (1.0 - 0.8 * squash), body.w, held);
+        return smin(head, horn(vec2(length(h - d * up), up), R * mix(0.92, 0.56, thin) * (1.0 - 0.8 * squash), end, L, smoothstep(1.5 * R, 5.0 * R, L) * mix(0.50, 0.25, held)), R * 0.5);
+    }
+    // the ring, and the stump a drop was drawn out of
+    float pool (vec3 p) {
+        float R = form.x, rise = ringHeight(spot.z + turnAt(p));
+        float g = lens(vec2(length(p.xz + spot.xy) - rim.x, p.y), vec2(rim.y + 0.4 * max(rise - rim.y, 0.0), rise));
+        if (body.z > 0.004) {
+            float held = step(1e-5, body.w), low = smoothstep(0.0, 3.0 * R, body.z);
+            vec2 q = vec2(length(p.xz - tip.xy * clamp(p.y / body.z, 0.0, 1.0)), p.y);
+            g = smin(g, horn(q, R * mix(0.90, 0.72, low), mix(R * 0.09, body.w, held), body.z, 0.9 * low), R * 0.9);
+        }
+        return g;
+    }
+    float map (vec3 p) { return smin(drop(p), pool(p), form.x * mix(0.6, 0.12, smoothstep(1.0, 4.0, p.y / form.x))); }
+    vec3 normalAt (vec3 p, float e) {
+        vec2 k = vec2(1.0, -1.0);
+        return normalize(k.xyy * map(p + k.xyy * e) + k.yyx * map(p + k.yyx * e) + k.yxy * map(p + k.yxy * e) + k.xxx * map(p + k.xxx * e));
+    }
+    // What the eye sees at a point: light that went in, was dyed on its way through and comes out at the edges, and the studio on the skin.
+    // edge: how much of the light along the edges.
+    vec3 gel (vec3 p, vec3 n, vec3 v, float edge) {
+        float R = form.x, ndv = max(dot(n, v), 0.0), turn = turnAt(p);
+        float own = clamp(0.5 + (pool(p) - drop(p)) / R, 0.0, 1.0);             // 1 on the drop, 0 on the ring
+        float lit = form.w * mix(1.0 - smoothstep(0.0, 0.9, abs(turn) * 6.2831853 / spot.w), 1.0, own);
+        vec3 tint = pigment(spot.z + mix(turn, 0.0, own) + 0.045 * n.x + 0.04 * n.y + 0.09 * min(p.y, 1.0));
+        float deep = rim.y * 1.4, thick = clamp(-map(p - n * deep) / deep, 0.0, 1.0);
+        vec3 r = reflect(-v, n);
+        if (skin.x + skin.y > 0.0) {
+            vec3 film = 0.5 + 0.5 * cos(6.2831853 * (0.9 * thick + 0.8 * p.y + 0.2 + 1.4 * (1.0 - ndv) + vec3(0.0, 0.33, 0.67)));
+            vec3 m = film * (0.25 + 1.5 * smoothstep(-0.4, 1.0, r.y * 0.6 + r.z * 0.5) * 0.45) * skin.y;
+            m += (studio(r) * 1.1 + tint * 0.5 * smoothstep(0.1, -0.9, r.y)) * mix(mix(0.06, 0.9, skin.x), 1.0, pow(1.0 - ndv, 5.0)) * (1.0 + tip.z);
+            return 1.0 - exp(-m * mix(vec3(1.0), tint * 1.25, skin.z) - tint * lit);
+        }
+        vec3 pale = mix(tint, vec3(1.0), 0.18), dark = tint * tint * 0.42;
+        vec3 c = mix(pale, dark, 0.15 + 0.85 * thick * ndv) + pale * pow(1.0 - ndv, 2.6) * edge;
+        c += tint * pow(max(dot(n, vec3(0.307, -0.799, 0.512)), 0.0), 2.5) * 1.3 * (0.3 + 0.7 * thick);        // gathered on the side away from the lamp
+        c *= 0.62 + 0.38 * n.y;
+        c += tint * (0.55 * exp(-p.y / 0.022) + lit);                           // it lights the floor, and the floor lights it
+        c += studio(r) * (0.05 + 0.95 * edge * pow(1.0 - ndv, 5.0)) * (1.0 + tip.z + lit);
+        return 1.0 - exp(-c * 1.3);
+    }
+    // A ray passes the upright plane through the drop's place at s, and moves on by 'go' for each step in depth.
+    // How far from the drop it passes, about: for its glow.
+    float beside (vec2 s, vec2 go) {
+        vec2 h = vec2(lean.x, body.x) - go * lean.y, d = vec2(lean.z, body.y) - go * lean.w - h, w = s - h;
+        float u = clamp(dot(w, d) / max(dot(d, d), 1e-5), 0.0, 1.0);
+        return length(w - d * u) - form.x * mix(0.9, 0.3, u * smoothstep(0.0, 8.0 * form.x, length(d)));
+    }
+    // Whether it can meet the drop or its stump, or the ring only.
+    bool byDrop (vec2 s, vec2 go) {
+        float m = form.x * 1.9;
+        vec2 a = s + go * min(min(lean.y, lean.w), min(tip.y, 0.0)), b = s + go * max(max(lean.y, lean.w), max(tip.y, 0.0));
+        return max(a.x, b.x) > min(min(lean.x, lean.z), min(tip.x, 0.0)) - m && min(a.x, b.x) < max(max(lean.x, lean.z), max(tip.x, 0.0)) + m
+            && min(a.y, b.y) < max(max(body.x, body.y), body.z) + m;
+    }
+    // How much of what is at p this drop has to draw: itself and its share of the ring, which fades into the next one's.
+    float mine (vec3 p, float soft) { return drop(p) < pool(p) ? 1.0 : clamp(0.5 + (spot.w - abs(turnAt(p)) * 6.2831853) / soft, 0.0, 1.0); }
+
+    void main () {
+        vec3 from, way; ray(from, way);
+        vec3 o = from - vec3(spot.x, 0.0, spot.y);
+        float R = form.x, px = eye.w, axis = -o.z / way.z, ground = -o.y / way.y;
+        float reach = max(spot.w * rim.x, R * 1.5 + max(abs(lean.y), abs(lean.w))) * 1.05 + rim.y;
+        vec2 s = o.xy + way.xy * axis, go = way.xy / way.z;
+        vec3 c = vec3(0.0); float a = 0.0;
+        float t = axis - reach, end = min(axis + reach, ground);
+        bool near = byDrop(s, go);
+        if (!near) t = max(t, (LOW - o.y) / way.y);
+        if (t < end) {
+            float least = 1e3, best = t;
+            for (int i = 0; i < 44; i++) {
+                float m = near ? map(o + way * t) : pool(o + way * t);
+                if (m < least) { least = m; best = t; }
+                if (m < px * 0.25) break;
+                t += max(m * 0.85, px * 0.3);
+                if (t > end) break;
+            }
+            a = least < px * 0.25 ? 1.0 : clamp(0.7 - least / px * 0.7, 0.0, 1.0);
+            vec3 p = o + way * best;
+            if (a > 0.0 && mine(p, ink.w < 0.999 ? 1e-5 : 0.008) == 0.0) a = 0.0;           // (while it fades, the hair of overlap would show)
+            if (a > 0.0) c = gel(p, normalAt(p, max(px * 0.8, R * 0.03)), -way, 1.0);
+        }
+        float glow = max(1.0 - max(beside(s, go), 0.0) / (R * 2.1), 0.0);
+        vec3 light = pigment(spot.z + 0.05) * glow * glow * glow * (0.13 + 0.45 * form.w) * smoothstep(0.0, R * 1.5, max(body.x, body.y));
+        // and once more, upside down in the floor
+        if (a < 1.0 && way.y < 0.0) {
+            vec3 f = o + way * ground, back = vec3(way.x, -way.y, way.z);
+            float over = -f.z / back.z, r = max(0.0, over - reach), last = over + reach;
+            bool near = byDrop(f.xy + back.xy * over, back.xy / back.z);
+            if (!near) last = min(last, LOW / back.y);
+            if (r < last) {
+                float least = 1e3, best = r;
+                for (int i = 0; i < 24; i++) {
+                    float m = near ? map(f + back * r) : pool(f + back * r);
+                    if (m < least) { least = m; best = r; }
+                    if (m < px * 0.6) break;
+                    r += max(m * 0.9, px * 0.8);
+                    if (r > last) break;
+                }
+                vec3 q = f + back * best;
+                float cover = least < px * 0.6 ? 1.0 : clamp(1.0 - least / (px * (1.2 + 16.0 * q.y)), 0.0, 1.0);
+                if (cover > 0.0) cover *= mine(q, 0.02);
+                if (cover > 0.0) light += gel(q, normalAt(q, R * 0.10), -back, 0.35) * cover * 0.42 * exp(-q.y * 1.7);
+            }
+        }
+        gl_FragColor = vec4(c * a + (light + grain() * step(0.001, glow)) * (1.0 - a), a) * ink.w;
+    }
+`;
+
+// A drop of spray: a small ball, drawn out a little the way it flies.
+const liquidBeadSource = liquidCommonSource + `
+    uniform vec4 ball;              // its middle in the picture, its radius, its turn
+    uniform vec4 fly;               // how far it is drawn out, and which way; how much of it shows; how much it glints
+    void main () {
+        float L = length(fly.xy);
+        vec2 d = L > 1e-4 ? fly.xy / L : vec2(0.0, 1.0), q = vP - ball.xy;
+        float k = clamp(dot(q, d), -L, 0.0), r = ball.z * (L > 1e-4 ? mix(1.0, 0.7, -k / L) : 1.0);
+        q -= d * k;
+        float off = length(q) - r, a = clamp(0.5 - off / eye.w, 0.0, 1.0);
+        vec3 tint = pigment(ball.w), n = vec3(q / r, 0.0);
+        n.z = sqrt(max(1.0 - dot(n.xy, n.xy), 0.0));
+        vec3 c = mix(tint * tint * 0.6, mix(tint, vec3(1.0), 0.35), 0.35 + 0.65 * pow(1.0 - n.z, 1.5)) * (0.75 + 0.25 * n.y);
+        c += tint * 0.8 * pow(max(dot(n, vec3(0.307, -0.799, 0.512)), 0.0), 2.5);
+        c += vec3(1.6 + 2.0 * fly.w) * smoothstep(0.86, 0.96, dot(n, vec3(-0.398, 0.618, 0.678)));
+        vec3 light = tint * exp(-max(off, 0.0) / (ball.z * 0.8)) * 0.16;
+        gl_FragColor = vec4((1.0 - exp(-c * 1.3)) * a + light * (1.0 - a), a) * ink.w * fly.z;
+    }
+`;
+
+// Its three programs. They take a moment to compile, so they are asked for when a ring is first made and used once they are
+// there, without a frame waiting for them where the browser can tell (KHR_parallel_shader_compile).
+const liquidPrograms = { floor: null, drop: null, bead: null, state: 'none' };      // none, asked, ready, failed
+function liquidReady () {
+    const P = liquidPrograms, kinds = { floor: liquidFloorSource, drop: liquidDropSource, bead: liquidBeadSource };
+    if (P.state === 'none') {
+        const shader = (type, source) => { const s = gl.createShader(type); gl.shaderSource(s, source); gl.compileShader(s); return s; };
+        const vertex = shader(gl.VERTEX_SHADER, liquidVertexSource);
+        for (const k in kinds) {
+            const program = gl.createProgram();
+            gl.attachShader(program, vertex);
+            gl.attachShader(program, shader(gl.FRAGMENT_SHADER, kinds[k]));
+            gl.linkProgram(program);
+            P[k] = { program, uniforms: null };
+        }
+        P.state = 'asked';
+    }
+    if (P.state === 'asked') {
+        const parallel = gl.getExtension('KHR_parallel_shader_compile');
+        if (parallel && !Object.keys(kinds).every(k => gl.getProgramParameter(P[k].program, parallel.COMPLETION_STATUS_KHR))) return false;
+        P.state = Object.keys(kinds).every(k => gl.getProgramParameter(P[k].program, gl.LINK_STATUS)) ? 'ready' : 'failed';
+        if (P.state === 'ready') for (const k in kinds) P[k].uniforms = getUniforms(P[k].program);
+    }
+    return P.state === 'ready';
+}
+
+const liquidWaveData = new Float32Array(LIQUID.WAVES * 4), liquidWaveLook = new Float32Array(LIQUID.WAVES * 4);
+
+function liquidDraw (L, target) {
+    const { look, view } = L, { size, unit } = look, n = LIQUID.DROPS;
+    const width = target == null ? gl.drawingBufferWidth : target.width, height = target == null ? gl.drawingBufferHeight : target.height;
+    // its picture on the screen: all of it, or a part of it, which may be a mirror image (see SURROUND)
+    const v = view || { x0: 0, y0: 0, w: 1, h: 1 }, tall = unit * v.h, across = unit / look.aspect * v.w;
+    const frame = [2 * (v.x0 + v.w * (v.fx ? 1 - look.x : look.x)) - 1, 2 * (v.y0 + v.h * (v.fy ? 1 - look.y : look.y)) - 1, (v.fx ? -2 : 2) * across, (v.fy ? -2 : 2) * tall];
+    const spin = L.turn + L.drift, round = 1 + 0.35 * L.pump, surface = SURFACES[config.MATERIAL] ? config.MATERIAL : 'DEFAULT';
+    const see = (x, y, z) => liquidSee(look, x, y, z);
+
+    gl.activeTexture(gl.TEXTURE0);
+    if (!L.texture) {
+        L.texture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, L.texture);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, L.texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, LIQUID.CELLS, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, L.bytes);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.enable(gl.BLEND);
+    if (v.clip) {
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(Math.round(v.x0 * width), Math.round(v.y0 * height), Math.round(v.w * width), Math.round(v.h * height));
+    }
+    const use = kind => {
+        const { program, uniforms: u } = liquidPrograms[kind];
+        gl.useProgram(program);
+        gl.uniform1i(u.uRing, 0);
+        gl.uniform4f(u.frame, frame[0], frame[1], frame[2], frame[3]);
+        gl.uniform4f(u.eye, Math.sin(look.pitch), Math.cos(look.pitch), LIQUID.EYE, 1 / (tall * height));
+        gl.uniform4f(u.ink, L.ink[0], L.ink[1], L.ink[2], L.show);
+        gl.uniform4f(u.rim, round, LIQUID.RIM, 0.5 + 0.8 * L.flash, spin);
+        return u;
+    };
+
+    let u = use('floor');
+    const over = Math.max(look.x, 1 - look.x) * look.aspect / unit;
+    gl.uniform4f(u.area, -over, see(0, 0, 2.6)[1], over, see(0, 0, -3.2)[1]);
+    L.waves.forEach((w, i) => {
+        const left = 1 - w.age / w.life;
+        liquidWaveData.set([w.x, w.z, w.r, w.strong * left * left], i * 4);
+        liquidWaveLook.set([w.turn, w.wide * (1 + 1.2 * w.age), 0, 0], i * 4);
+    });
+    gl.uniform4fv(u['wave[0]'], liquidWaveData);
+    gl.uniform4fv(u['look[0]'], liquidWaveLook);
+    gl.uniform1i(u.waves, L.waves.length);
+    blit(target);
+
+    u = use('drop');
+    gl.uniform4f(u.skin, surface === 'CHROME' ? 1 : 0, surface === 'OIL' ? 1 : 0, config.MATERIAL_TINT, 0);
+    const share = Math.PI / n, order = L.drops.map(d => ({ d, a: (d.i / n + spin) * 6.283185 })).sort((p, q) => Math.sin(p.a) - Math.sin(q.a));
+    for (const { d, a } of order) {
+        // the part of the picture it can be in: the drop and its share of the ring, upright and mirrored
+        const R = size * d.size, x = Math.cos(a) * round, z = Math.sin(a) * round, top = Math.max(d.y, d.tail, d.top, 0) + 3.1 * R, wide = 3.1 * R;
+        let x0 = 9, y0 = 9, x1 = -9, y1 = -9;
+        const cover = p => { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); };
+        for (const px of [Math.min(0, d.hx, d.tx) - wide, Math.max(0, d.hx, d.tx) + wide]) for (const py of [-top, top]) for (const pz of [Math.min(0, d.hz, d.tz) - R, Math.max(0, d.hz, d.tz) + R]) cover(see(x + px, py, z + pz));
+        for (const da of [-share, 0, share]) for (const dr of [-0.12, 0.12]) for (const py of [-0.2, 0.2]) cover(see(Math.cos(a + da) * (round + dr), py, Math.sin(a + da) * (round + dr)));
+        gl.uniform4f(u.area, x0, y0, x1, y1);
+        gl.uniform4f(u.spot, x, z, d.i / n, share);
+        gl.uniform4f(u.body, d.y, d.tail, d.top, d.neck);
+        gl.uniform4f(u.form, R, 0.55 * Math.tanh(d.wobble / 0.55), d.end, 0.03 + 0.10 * L.flash + 0.55 * d.light);
+        gl.uniform4f(u.lean, d.hx, d.hz, d.tx, d.tz);
+        gl.uniform4f(u.tip, d.sx, d.sz, 1.5 * L.glint * d.seed, 6.283185 * d.seed);
+        blit(target);
+    }
+
+    u = use('bead');
+    for (const b of L.beads) {
+        const [x, y, near] = see(b.x, b.y, b.z), r = b.r * near, fx = 0.014 * b.vx * near, fy = 0.014 * b.vy * near * Math.cos(look.pitch), m = 3 * r + Math.hypot(fx, fy);
+        gl.uniform4f(u.area, x - m, y - m, x + m, y + m);
+        gl.uniform4f(u.ball, x, y, r, b.turn);
+        gl.uniform4f(u.fly, fx, fy, Math.min(1, b.age / 0.05), L.glint);
+        blit(target);
+    }
+    if (v.clip) gl.disable(gl.SCISSOR_TEST);
+}
+
+// All that are on the screen, over the picture of the fluid.
+function drawLiquids (target) {
+    if (!liquids.some(L => L.show > 0.004) || !liquidReady()) return;
+    const P = liquidPace;
+    if (P.scale === 1) { for (const L of liquids) if (L.show > 0.004) liquidDraw(L, target); return; }
+    // coarser: on a smaller sheet of its own first, and from there onto the picture
+    const w = Math.round(P.scale * (target == null ? gl.drawingBufferWidth : target.width)), h = Math.round(P.scale * (target == null ? gl.drawingBufferHeight : target.height));
+    if (!P.sheet || P.sheet.width !== w || P.sheet.height !== h) {
+        if (P.sheet) { gl.deleteTexture(P.sheet.texture); gl.deleteFramebuffer(P.sheet.fbo); }
+        P.sheet = createFBO(w, h, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, P.sheet.fbo);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.clearColor(0, 0, 0, 1);
+    for (const L of liquids) if (L.show > 0.004) liquidDraw(L, P.sheet);
+    copyProgram.bind();
+    gl.uniform1i(copyProgram.uniforms.uTexture, P.sheet.attach(0));
+    blit(target);
+}
+
+// How finely they are drawn. It is the most a mode asks of the graphics card, so where the frames come too slowly it is done
+// at 0.7 of the size, and then at half of it; if that does not make them quicker, it was not the drawing, and it goes back.
+const liquidPace = { scale: 1, time: 0, frames: 0, late: 0, before: 0, settled: false, sheet: null };
+function liquidWatch (dt) {
+    const P = liquidPace;
+    if (P.settled || liquidPrograms.state !== 'ready') return;
+    P.time += dt; P.frames++;
+    if (dt > 1 / 50) P.late += dt;
+    if (P.time < 2) return;
+    const frame = P.time / P.frames, late = P.late > 0.6 * P.time;
+    P.time = P.frames = P.late = 0;
+    if (P.before && frame > 0.9 * P.before) { P.scale = Math.min(1, P.scale / 0.7); P.settled = true; }
+    else if (!late) P.before = 0;
+    else if (P.scale > 0.5) { P.before = frame; P.scale *= 0.7; }
+    else P.settled = true;
+}
+
+// Once a frame, after the modes have played: a ring whose mode has been left sinks back and is gone in half a second.
+const LIQUID_REST = { rest: 0, lift: 0, notes: 0, busy: 1, kick: 0, snare: 0, hat: 0, drop: false, tones: null };
+function liquidTend (dt) {
+    dt = Math.max(dt, 1e-3);
+    for (let i = liquids.length - 1; i >= 0; i--) {
+        const L = liquids[i];
+        if (!L.fed) {
+            L.show -= dt / 0.5;
+            L.clock.at += dt / L.clock.beat;
+            liquidMove(L, dt, LIQUID_REST);
+            if (L.show <= 0) {
+                if (L.texture) gl.deleteTexture(L.texture);
+                L.texture = null;
+                liquids.splice(i, 1);
+            }
+        }
+        L.fed = false;
+    }
+}
+
 // The rigs RANDOM and MIX play (see RIGS). Those drawn round the middle of the screen go one at
 // a time in a mix; the Rainbow fills the screen, so it plays alone (RANDOM) or not at all.
-const SHOW_RIGS  = ['SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE'];
-const MIX_CENTRE = ['VORTEX', 'KALEIDO', 'PULSE', 'BLINK'];
+const SHOW_RIGS  = ['SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE', 'BOUNCE'];
+const MIX_CENTRE = ['VORTEX', 'KALEIDO', 'PULSE', 'BLINK', 'BOUNCE'];
 const MIX_AROUND = ['SMOKE', 'INK', 'COMET', 'AQUA'];
 
 // one of `list`, not one of `not`
@@ -4634,8 +5456,8 @@ function mixPlan () {
     return live.map(s => {
         let name = s.effect;
         if (!name || name === 'AUTO') {
-            const suits = s.kind === 'midi' ? (s.rhythm.drumsSeen ? ['PULSE', 'SMOKE', 'BLINK'] : ['KALEIDO', 'INK', 'AQUA'])
-                                            : ['COMET', 'AQUA', 'VORTEX', 'INK', 'SMOKE', 'BLINK', 'KALEIDO', 'PULSE'];
+            const suits = s.kind === 'midi' ? (s.rhythm.drumsSeen ? ['PULSE', 'SMOKE', 'BLINK'] : ['KALEIDO', 'INK', 'AQUA', 'BOUNCE'])
+                                            : ['COMET', 'AQUA', 'VORTEX', 'INK', 'SMOKE', 'BLINK', 'KALEIDO', 'PULSE', 'BOUNCE'];
             name = suits.find(n => !used.includes(n)) || suits[0];
             used.push(name);
         }
@@ -5390,6 +6212,61 @@ const RIGS = {
             runRipples(c, S.rings);
         },
     },
+
+    // ---------------------------------------------------------------- BOUNCE
+    // Twelve drops leap out of a ring of liquid (see LIQUID), and all keep to the beat, each at a pace of
+    // its own: in thirty-two beats the slowest makes sixteen leaps and the quickest twenty-two. So they set
+    // out together, fall out of step into waves that run round the ring, and come together again. A kick
+    // stamps on the ring: it springs, light runs out over the floor, and the drops fly higher. A snare
+    // turns the ring by one drop. A note calls the drop its pitch belongs to, low ones on one side and
+    // high ones on the other; without a beat it is the notes alone that make them leap. Hats glint on
+    // them. On the drop all start again together. When the music stops they stay in the ring, which lies
+    // still and goes out. Behind it hangs a mist: every drop that falls in throws some up in its colour.
+    BOUNCE: {
+        init: () => ({ liquid: newLiquid(), busy: 0 }),
+        frame (c) {
+            const { R, S, F } = c, L = S.liquid, look = L.look = liquidLook(c.aspect), dt = c.dt;
+            if (!liquids.includes(L)) liquids.push(L);
+            L.fed = true;
+            L.view = stageView;
+            look.pitch += 0.035 * Math.sin(c.t * 0.23);             // the camera breathes
+            const single = PALETTE.mode === 'SINGLE';
+            L.ink = PALETTE.mode === 'MONO' ? [0, 0, 0] : single ? [PALETTE.singleHue, Math.min(0.98, PALETTE.singleRange), 1] : [0, 1, 1];
+            const colour = (v, turn) => rigColor(v, single ? Math.abs((((turn % 1) + 1) % 1) * 2 - 1) : turn);
+            L.clock.hear(c.t, dt, R);
+            if (config.PAUSED) { for (const d of L.drops) d.moved = true; return; }         // it stands still, and finds its way back into the beat afterwards
+            liquidWatch(dt);
+
+            // it comes up with the music and stays a moment after it
+            L.silent = c.seen > 0.05 ? 0 : L.silent + dt;
+            L.show += L.silent < 1.5 ? Math.min(1 - L.show, dt / 0.5) : -Math.min(L.show, dt / 2);
+            // whether there is a beat: a couple of them without a kick, and the drops leave off
+            S.busy += ((R.quiet < 2.6 * L.clock.beat ? 1 : 0) - S.busy) * (1 - Math.exp(-dt / 0.35));
+
+            const low = c.arrive(R.low), high = c.arrive(R.high);
+            liquidMove(L, dt, {
+                rest: 0.75 * c.seen * S.busy, lift: 0.30, notes: 0.30 + 0.55 * (1 - S.busy), busy: S.busy,
+                kick: Math.min(1.2, 0.9 * low), stamp: R.low.struck, snare: R.snare, hat: Math.min(1, high), drop: R.drop, tones: R.tones,
+            });
+
+            if (liquidPrograms.state === 'failed') for (const d of L.drops) {       // no such shaders on this GPU: the drops are drawn in dye
+                const a = (d.i / 12 + L.turn + L.drift) * 6.2832, x = Math.cos(a) + d.hx, z = Math.sin(a) + d.hz;
+                for (const [y, size] of [[d.y, 1], [(d.y + d.tail) / 2, 0.5], [d.tail, 0.25]]) {
+                    const [px, py, near] = liquidPlace(look, x, Math.max(0, y), z);
+                    dotDye(px, py, colour(0.14 * L.show * c.step, d.i / 12), c.r * 0.5 * size * near);
+                }
+            }
+            for (const { x, z, hard, turn } of L.landed) {
+                const [px, py, near] = liquidPlace(look, x, 0.04, z), w = hard * L.show;
+                dotDye(px, py, colour(softColor(w, c.gain * 1.4, AUDIO.COLOR_KNEE), turn), c.r * 2.2 * near);
+                splatPush(px, py, x * F * 0.10 * w, F * 0.35 * w, c.r * 1.6 * near);
+            }
+            if (low > 0) for (let k = 0; k < 8; k++) {              // and a kick blows it outwards
+                const a = (k + 0.5) / 8 * 6.2832, [px, py] = liquidPlace(look, Math.cos(a) * 1.15, 0.02, Math.sin(a) * 1.15);
+                splatPush(px, py, Math.cos(a) * F * 0.18 * low, Math.sin(a) * F * -0.06 * low, c.r * 3);
+            }
+        },
+    },
 };
 
 // ============================================================
@@ -5599,6 +6476,21 @@ const PRESETS = {
         SUNRAYS_WEIGHT: 0.5,
         SHADING: true,
     },
+    BOUNCE: {
+        _trajectory: 'BOUNCE',          // drops that leap out of a ring of liquid, each at its own pace
+        _palette: { mode: 'FULL' },     // once round the colour wheel
+        DENSITY_DISSIPATION: 2.8,
+        VELOCITY_DISSIPATION: 1.4,      // the mist drifts a little and settles
+        PRESSURE: 0.8,
+        CURL: 6,
+        SPLAT_RADIUS: 0.3,
+        BLOOM: false,
+        BLOOM_INTENSITY: 0.4,
+        BLOOM_THRESHOLD: 0.5,
+        SUNRAYS: false,
+        SUNRAYS_WEIGHT: 0.5,
+        SHADING: false,                 // light, not relief
+    },
     MIX: {
         _trajectory: 'MIX',            // two or three effects at once, each in its own colours
         _palette: { mode: 'FULL' },
@@ -5688,6 +6580,7 @@ const STRINGS = {
         'Kaleido': '万花筒',
         'Comet': '流星',
         'Pulse': '脉冲',
+        'Bounce': '跳珠',
         'Mix': '混合',
         'None': '无',
         'Frost': '磨砂',
@@ -5885,6 +6778,7 @@ const STRINGS = {
         'KALEIDO': '万花筒',
         'COMET': '流星',
         'PULSE': '脉冲',
+        'BOUNCE': '跳珠',
         'Band threshold': '频段阈值',
         'Splat force': '喷溅力度',
         'Volume gain': '音量增益',
@@ -5976,8 +6870,8 @@ const STRINGS = {
         'Extra Gaussian blur layered on top of the displaced canvas. 0 = sharp glass, 2+ = thick frosted look. Mostly used by MOLTEN; great companion to all glass modes.':
             '叠加在位移后画面之上的额外高斯模糊。0 = 锐利玻璃,2+ = 厚磨砂感。主要用于熔融效果,也适合所有玻璃模式。',
 
-        'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = drops falling into a pond on the beat, their rings spreading and crossing. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare.':
-            '喷溅遵循的路径。随机 = 每两小节在节拍上换一种效果。混合 = 两三种效果同时出现,每四小节换掉其中一种；有多路音源时，可在「音源」里给每一路指定自己的效果。锚点 = 固定锚点。利萨如 = 编织闭合曲线。轨道 = 同心环。正弦波 = 水平轨道。烟雾 = 鼓点点燃的烟柱。墨色 = 踩着节拍写下的笔触。彩虹 = 每个底鼓升起一道彩虹,军鼓点亮一束棱镜光。水母 = 随底鼓游动的水母。涟漪 = 随节拍落进池塘的水滴，一圈圈涟漪扩散、交错。漩涡 = 每个底鼓卷入一条新旋臂的星系。万花筒 = 随节拍一圈圈画出的曼陀罗。流星 = 流星雨,每个底鼓一颗流星。脉冲 = 底鼓向外推出圆环,军鼓向内收拢。',
+        'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = drops falling into a pond on the beat, their rings spreading and crossing. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare. BOUNCE = drops that leap out of a ring of liquid, each at its own pace and for its own notes.':
+            '喷溅遵循的路径。随机 = 每两小节在节拍上换一种效果。混合 = 两三种效果同时出现,每四小节换掉其中一种；有多路音源时，可在「音源」里给每一路指定自己的效果。锚点 = 固定锚点。利萨如 = 编织闭合曲线。轨道 = 同心环。正弦波 = 水平轨道。烟雾 = 鼓点点燃的烟柱。墨色 = 踩着节拍写下的笔触。彩虹 = 每个底鼓升起一道彩虹,军鼓点亮一束棱镜光。水母 = 随底鼓游动的水母。涟漪 = 随节拍落进池塘的水滴，一圈圈涟漪扩散、交错。漩涡 = 每个底鼓卷入一条新旋臂的星系。万花筒 = 随节拍一圈圈画出的曼陀罗。流星 = 流星雨,每个底鼓一颗流星。脉冲 = 底鼓向外推出圆环,军鼓向内收拢。跳珠 = 从液体环里拔起的液滴，各有各的节奏，也各应各的音高。',
         'Frequency bands quieter than this are ignored. Raise to filter background noise (room hum, faint mic pickup).':
             '低于此阈值的频段会被忽略。调高以过滤背景噪声(房间嗡嗡声、微弱的麦克风拾音)。',
         'How hard each frame pushes the fluid. Higher = more violent motion. The main "intensity" knob.':
@@ -6191,8 +7085,8 @@ const PANEL_SCHEMA = [
         title: 'Audio → Fluid',
         items: [
             { type: 'select', label: 'Trajectory',
-              options: ['RANDOM', 'MIX', 'ANCHORS', 'LISSAJOUS', 'ORBIT', 'SINE_WAVE', 'SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE'],
-              tip: 'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = drops falling into a pond on the beat, their rings spreading and crossing. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare.',
+              options: ['RANDOM', 'MIX', 'ANCHORS', 'LISSAJOUS', 'ORBIT', 'SINE_WAVE', 'SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE', 'BOUNCE'],
+              tip: 'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = drops falling into a pond on the beat, their rings spreading and crossing. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare. BOUNCE = drops that leap out of a ring of liquid, each at its own pace and for its own notes.',
               get: () => currentTrajectory, set: v => currentTrajectory = v },
             { type: 'toggle', label: 'Surround',
               tip: 'Lays the picture out the way the sound is: the main picture in the middle, full size, and a smaller one at each side of it, mirror images of each other (on an upright screen: at the top and the bottom). The middle of the mix stays in the middle; what is more on the left or the right is drawn at that side; what is wide is drawn at both. When the whole sound moves to one side the main picture moves with it, and with nothing in the middle (a player on each side) the two sides share the screen. Surround spread plays the middle on the sides too, so a mono source fills the stage. Each source can be placed by hand with its Pan, in Sources.',
@@ -7035,7 +7929,7 @@ window.addEventListener('DOMContentLoaded', () => {
         sec.appendChild(note);
     }
     // the modes' names, as their tabs show them
-    const MODE_LABELS = { SMOKE: 'Smoke', INK: 'Ink', RAINBOW: 'Rainbow', AQUA: 'Aqua', BLINK: 'Blink', VORTEX: 'Vortex', KALEIDO: 'Kaleido', COMET: 'Comet', PULSE: 'Pulse' };
+    const MODE_LABELS = { SMOKE: 'Smoke', INK: 'Ink', RAINBOW: 'Rainbow', AQUA: 'Aqua', BLINK: 'Blink', VORTEX: 'Vortex', KALEIDO: 'Kaleido', COMET: 'Comet', PULSE: 'Pulse', BOUNCE: 'Bounce' };
     window.__renderMixer = renderMixer;
 
     // Lazy singleton — created on first source selection, reused across switches

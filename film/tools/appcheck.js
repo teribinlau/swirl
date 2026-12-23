@@ -11,7 +11,7 @@ const { PNG } = require('pngjs');
 const fs = require('fs'), path = require('path');
 const FILM = path.resolve(__dirname, '..');
 const keep = process.argv.includes('--shots');
-const MODES = ['SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE', 'MIX'];
+const MODES = ['SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE', 'BOUNCE', 'MIX'];
 const CONFIGS = [
     { name: 'webgl2', context: { viewport: { width: 1280, height: 720 } } },
     { name: 'webgl1', context: { viewport: { width: 1280, height: 720 } }, webgl1: true },
@@ -67,6 +67,16 @@ const CONFIGS = [
                 if (pond) {
                     row[row.length - 1] += pond.ready ? ` (pond ${pond.cells ? pond.cells.join('x') : '-'}${pond.shows ? '' : ', NOT SHOWN'})` : ' (no pond on this GPU: rings)';
                     if (pond.ready && !pond.shows) failed = true;
+                }
+            }
+            // Bounce plays on a ring of liquid (see LIQUID in the app): its shaders are there, and it shows.
+            // (A GPU without them gets drops of dye instead: reported, not a failure.)
+            if (mode === 'BOUNCE' && rig) {
+                const ring = await page.evaluate(() => typeof liquidReady !== 'function' ? null
+                    : { ready: liquidReady(), shows: eval('liquids').some(L => L.show > 0), size: eval('liquidPace').scale });
+                if (ring) {
+                    row[row.length - 1] += ring.ready ? ` (ring drawn at ${ring.size}${ring.shows ? '' : ', NOT SHOWN'})` : ' (no ring on this GPU: dots)';
+                    if (ring.ready && !ring.shows) failed = true;
                 }
             }
         }
