@@ -975,6 +975,7 @@ const sheetShaderSource = `
 
     varying vec2 vUv;
     uniform vec2 size;      // of the sheet, in 1/720 of its height
+    uniform float from;     // where it begins: a long one is made piece by piece (see SCROLL)
 
     float hash (vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
     float noise (vec2 p) {
@@ -990,6 +991,7 @@ const sheetShaderSource = `
 
     void main () {
         vec2 p = vUv * size;
+        p.x = 2160.0 - abs(mod(p.x + from, 4320.0) - 2160.0);       // (turned round at every 2160, or the numbers get too large for the noise)
         float fibres = 0.5 * noise(vec2(p.x * 0.05 + 6.0 * cloud(p * 0.03), p.y * 0.9)) + 0.5 * noise(vec2(p.x * 0.9, p.y * 0.05 + 6.0 * cloud(p * 0.03 + 9.0)));
         gl_FragColor = vec4(cloud(p * 0.55), fibres, cloud(p * 0.09), cloud(p * 0.09 + 31.0));
     }
@@ -2043,7 +2045,7 @@ function drawAtPace (P, target, draw) {
 
 // Whether the picture is ink on paper: a light one. (A GPU that cannot link the shaders shows the plain picture.)
 function lightShows () {
-    if (landShows()) return !landNight();
+    if (landShows()) return !SURFACES[config.MATERIAL];
     return config.MATERIAL === 'PAPER' && useVariant(sheetMaterial, []) && useVariant(finishMaterial, ['PAPER']);
 }
 
@@ -2054,11 +2056,17 @@ function paperSheet (width, height) {
     releaseTarget(sheetTarget);
     sheetTarget = createFBO(Math.round(width * k), Math.round(height * k), gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
     sheetTarget.across = width; sheetTarget.up = height;
+    drawSheet(sheetTarget, width / height);
+    return sheetTarget;
+}
+// A sheet that wide, or what of a longer one begins `from` there (in heights of it).
+function drawSheet (target, wide, from = 0) {
+    gl.disable(gl.BLEND);
     useVariant(sheetMaterial, []);
     sheetMaterial.bind();
-    gl.uniform2f(sheetMaterial.uniforms.size, 720 * width / height, 720);
-    blit(sheetTarget);
-    return sheetTarget;
+    gl.uniform2f(sheetMaterial.uniforms.size, 720 * wide, 720);
+    gl.uniform1f(sheetMaterial.uniforms.from, 720 * from);
+    blit(target);
 }
 
 // What is written over the picture has to be dark on a light one (see body.on-paper in index.html).
@@ -5833,8 +5841,8 @@ const landZoom = t => 1.35 - 0.35 * t;                          // how much larg
 let landLow = null;
 // The outlines a mountain can have, 0 at both ends and 1 at the summit: broad ones with shoulders, and groups of steep pillars.
 let landPeaks = null, landPillars = null;
-function landForms () {
-    if (landLow) return;
+function landForms () { if (!landLow) withSeed(20260101, makeLandForms); }        // (the same on every visit)
+function makeLandForms () {
     landLow = new Float32Array(1025);
     let most = 0;
     for (let cells = 4, a = 1; cells <= 256; cells *= 2, a *= 0.48) {
@@ -5883,13 +5891,13 @@ const newRange = () => ({ hills: [], from: Math.random(), shift: 0, rise: 0, ris
 // The landscape, made on first use. Whoever plays it asks for it on every frame, which keeps it on the screen.
 function landscape () {
     if (!land) {
-        withSeed(20260101, landForms);
+        landForms();
         land = {
             ranges: Array.from({ length: LAND.RANGES }, newRange), travel: 0, waves: [], notes: [], aspect: 1,
             play: { low: 0, mid: 0, high: 0, loud: 0, kick: 0, hat: 0 },
             sun: { x: 0.7, show: 0, up: 0, upV: 0, left: 0 },
             geese: Array.from({ length: LAND.GEESE }, () => ({ tip: 0.3, v: 0, wait: -1, hit: 0 })), skein: { at: -0.2, high: 0.82, way: 1, size: 5, rest: 0 },
-            drift: 0, ripple: 0, stirred: 0, bytes: new Uint8Array(LAND.COLUMNS * LAND.RANGES * 4), texture: null, brush: null, mist: null, mistToo: null, fed: false, on: false,
+            drift: 0, ripple: 0, stirred: 0, bytes: new Uint8Array(LAND.COLUMNS * LAND.RANGES * 4), texture: null, mist: null, mistToo: null, fed: false, on: false,
         };
     }
     land.fed = true;
@@ -5996,8 +6004,18 @@ function landTend () {
 // The heights as the picture takes them, a row for each range: r + g / 255 the height, 1 standing for LAND.TALLEST;
 // b how steeply it rises to the right; a how wet the ink is, 1 when it has just been put there.
 const landSum = new Float32Array(LAND.COLUMNS), landWet = new Float32Array(LAND.COLUMNS);
+// Row i from the heights in `sum` and what is wet; slant: what a step of 1 from one place to the next is as a slope.
+function landPack (bytes, i, sum, wet, slant) {
+    const N = LAND.COLUMNS, reach = 9;          // (how steep it is over a stretch of it: the brush follows the flank, not every notch)
+    for (let k = 0, at = i * N * 4; k < N; k++, at += 4) {
+        const x = 255 * Math.min(0.999, sum[k] / LAND.TALLEST), a = Math.max(0, k - reach), b = Math.min(N - 1, k + reach), slope = (sum[b] - sum[a]) / (b - a) * slant;
+        bytes[at] = Math.floor(x); bytes[at + 1] = Math.round((x % 1) * 255);
+        bytes[at + 2] = Math.round(127.5 + 127.5 * slope / (1 + Math.abs(slope)));
+        bytes[at + 3] = Math.round(255 * Math.min(1, wet[k]));
+    }
+}
 function landRows (L) {
-    const N = LAND.COLUMNS, sum = landSum, wet = landWet, last = LAND.OUTLINE, bytes = L.bytes;
+    const N = LAND.COLUMNS, sum = landSum, wet = landWet, last = LAND.OUTLINE;
     L.ranges.forEach((range, i) => {
         const t = (i - L.travel) / (LAND.RANGES - 1), zoom = landZoom(t), low = 0.55 * L.aspect;
         for (let k = 0; k < N; k++) {
@@ -6023,15 +6041,9 @@ function landRows (L) {
             if (a < 0.003) continue;
             for (let k = 0; k < N; k++) { const d = (Math.abs((k + 0.5) / N - w.x) * L.aspect - w.to) / 0.075; if (d > -3 && d < 3) sum[k] += a * Math.exp(-d * d); }
         }
-        // (how steep it is, over a stretch of it: the brush follows the flank, not every notch)
-        const reach = 9, slant = landTall(t) * N / L.aspect;
-        for (let k = 0, at = i * N * 4; k < N; k++, at += 4) {
-            const x = 255 * Math.min(0.999, sum[k] / LAND.TALLEST), a = Math.max(0, k - reach), b = Math.min(N - 1, k + reach), slope = (sum[b] - sum[a]) / (b - a) * slant;
-            bytes[at] = Math.floor(x); bytes[at + 1] = Math.round((x % 1) * 255);
-            bytes[at + 2] = Math.round(127.5 + 127.5 * slope / (1 + Math.abs(slope)));
-            bytes[at + 3] = Math.round(255 * Math.min(1, wet[k]));
-        }
+        landPack(L.bytes, i, sum, wet, landTall(t) * N / L.aspect);
     });
+    return L.bytes;
 }
 
 // ---- how it is painted
@@ -6101,11 +6113,12 @@ const landSource = `
 
     vec3 mountain (vec2 at, float down, float high, float up, float t, float wet, vec4 place, float mist) {
         // how steeply its face runs down to one side; the ridge between two faces wanders on its way down from the summit
-        float x = at.x * frame.x, sway = 0.014 * place.y * (sin(6.0 * down + 6.0 * place.x + 2.0 * x) + 0.5 * sin(15.0 * down + 17.0 * place.x - 3.0 * x)) * smoothstep(0.0, 0.12, down);
+        vec2 q = vec2(at.x * frame.x, down) / place.y + place.xw;
+        float sway = 0.014 * place.y * (sin(6.0 * down + 5.0 * q.x) + 0.5 * sin(15.0 * down - 8.0 * q.x)) * smoothstep(0.0, 0.12, down);
         float v = texture2D(uRanges, vec2(at.x + sway / frame.x, at.y)).b * 2.0 - 1.0, steep = v / (1.004 - abs(v));
         // on the mountain itself: along the range, and down from the crest; whatever is painted runs down either flank, fanning out from the summits
         float fall = steep / (1.0 + 0.8 * abs(steep)), lit = steep / (0.7 + abs(steep));        // the light comes from the left: lit is 1 on a face towards it
-        vec2 q = vec2(x, down) / place.y + place.xw, s = q + vec2(0.75 * fall * down / (1.0 + 1.2 * down) / place.y, 0.0);
+        vec2 s = q + vec2(0.75 * fall * down / (1.0 + 1.2 * down) / place.y, 0.0);
         vec4 broad = texture2D(uBrush, s * vec2(1.1, 0.75)), fine = texture2D(uBrush, s * vec2(2.1, 3.4) + 0.31);
         float tall = high + 0.05;
         // folds: ridge behind ridge down the slope, each dark along its own crest and thinning out below it
@@ -6119,7 +6132,7 @@ const landSource = `
         float line = exp(-down / (0.0014 + 0.0032 * fine.r * (1.0 - 0.6 * t) * (1.0 - 0.4 * lit))) * (0.40 + 0.55 * broad.r);
         float d = (wash + (0.34 * strokes + 0.55 * folds * smoothstep(0.03, 0.22, high)) * (1.0 - 0.8 * t) + 0.75 * line) * (1.0 + 0.45 * wet);
         // its foot is lost in the mist, which lies unevenly; and what drifts in front of it hides more of it the farther off it is
-        d *= smoothstep(-0.02, 0.15 - 0.06 * t, up + 0.12 * (broad.r - 0.5)) * exp(-mist * (0.5 + 2.2 * t));
+        d *= smoothstep(-0.02, 0.15 - 0.06 * t, up + 0.12 * (broad.r - 0.5)) * smoothstep(0.0, 0.03, high) * exp(-mist * (0.5 + 2.2 * t));
         d *= mix(1.0, 0.26, pow(t, 0.75)) * frame.z;
         vec3 ink = mix(near, far, t);
         ink = mix(ink, stain, 0.75 * smoothstep(0.40, 0.72, texture2D(uBrush, q * 0.23 + 0.7).r) * (1.0 - 0.7 * t));
@@ -6185,17 +6198,17 @@ const landSource = `
 
 const landPrograms = { state: 'none' };
 function landReady () { return programsReady(landPrograms, landVertexSource, { brush: landBrushSource, land: landSource }); }
-// Whether the picture is the landscape; and whether it is night there: CHROME and OIL draw it in light on black.
+// Whether the picture is the landscape; and whether it is night there (see `night` in landSource).
 function landShows () { return !!land && land.on && landReady(); }
-function landNight () { return !!SURFACES[config.MATERIAL]; }
+function landNight () { return [SURFACES[config.MATERIAL] ? 1 : 0, config.MATERIAL === 'OIL' ? 1 : 0, config.MATERIAL_TINT]; }
 
 // The inks of the palette (see near, far and stain in landSource). MONO: black; SINGLE: black with a breath of the hue,
 // which grows with the distance; FULL: the mineral blue and green of the old court painters.
-function landInk () {
+function landInk (palette = PALETTE) {
     const take = (r, g, b) => [-Math.log(r / 0.953), -Math.log(g / 0.925), -Math.log(b / 0.863)];
-    if (PALETTE.mode === 'MONO') return [take(0.10, 0.098, 0.10), take(0.13, 0.13, 0.135), take(0.12, 0.12, 0.125)];
-    if (PALETTE.mode === 'FULL') return [take(0.05, 0.17, 0.32), take(0.14, 0.30, 0.42), take(0.08, 0.34, 0.27)];
-    const tint = (s, v) => { const c = HSVtoRGB(((PALETTE.singleHue % 1) + 1) % 1, s, v); return take(c.r, c.g, c.b); };
+    if (palette.mode === 'MONO') return [take(0.10, 0.098, 0.10), take(0.13, 0.13, 0.135), take(0.12, 0.12, 0.125)];
+    if (palette.mode === 'FULL') return [take(0.05, 0.17, 0.32), take(0.14, 0.30, 0.42), take(0.08, 0.34, 0.27)];
+    const tint = (s, v) => { const c = HSVtoRGB(((palette.singleHue % 1) + 1) % 1, s, v); return take(c.r, c.g, c.b); };
     return [tint(0.10, 0.10), tint(0.36, 0.22), tint(0.58, 0.34)];
 }
 
@@ -6213,57 +6226,591 @@ function landMist (L) {
     return L.mist;
 }
 
-const landPace = newPace();
-const landRange = new Float32Array(LAND.RANGES * 4), landPlace = new Float32Array(LAND.RANGES * 4), landGeese = new Float32Array(LAND.GEESE * 4);
-function drawLand (target) {
-    const L = land, n = LAND.RANGES, width = target == null ? gl.drawingBufferWidth : target.width, height = target == null ? gl.drawingBufferHeight : target.height;
+// LAND.COLUMNS x LAND.RANGES bytes x 4 as a texture: the one given, filled again, or a new one.
+function landTexture (texture, bytes) {
+    gl.activeTexture(gl.TEXTURE0);
+    if (!texture) {
+        texture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, LAND.COLUMNS, LAND.RANGES, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    return texture;
+}
+
+const landRange = new Float32Array(LAND.RANGES * 4), landPlace = new Float32Array(LAND.RANGES * 4), landGeese = new Float32Array(LAND.GEESE * 4);      // what the shader takes under those names
+let landBrush = null;
+// Paints a land: the ranges, their places and the geese as they stand in the three arrays above, and the rest from v (see landSource).
+function landPaint (target, v) {
+    const { program, uniforms: u } = landPrograms.land, width = target == null ? gl.drawingBufferWidth : target.width, height = target == null ? gl.drawingBufferHeight : target.height;
     gl.disable(gl.BLEND);
-    if (!L.brush) {
-        L.brush = createFBO(LAND.BRUSH, LAND.BRUSH, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    if (!landBrush) {
+        landBrush = createFBO(LAND.BRUSH, LAND.BRUSH, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
         gl.useProgram(landPrograms.brush.program);
-        blit(L.brush);
+        blit(landBrush);
     }
-    const sheet = paperSheet(width, height), mist = landMist(L);
-    landRows(L);
+    gl.useProgram(program);
     gl.activeTexture(gl.TEXTURE0);
-    if (!L.texture) {
-        L.texture = gl.createTexture();
-        gl.bindTexture(gl.TEXTURE_2D, L.texture);
-        for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
-    }
-    gl.bindTexture(gl.TEXTURE_2D, L.texture);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, LAND.COLUMNS, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, L.bytes);
+    gl.bindTexture(gl.TEXTURE_2D, v.rows);
+    gl.uniform1i(u.uRanges, 0);
+    gl.uniform1i(u.uBrush, landBrush.attach(1));
+    gl.uniform1i(u.uSheet, v.sheet.attach(2));
+    gl.uniform1i(u.uMist, v.mist.attach(3));
+    gl.uniform4fv(u['range[0]'], landRange);
+    gl.uniform4fv(u['place[0]'], landPlace);
+    gl.uniform4fv(u['goose[0]'], landGeese);
+    gl.uniform4f(u.frame, width / height, 1 / height, v.strong, v.thick);
+    gl.uniform4f(u.sun, ...v.sun);
+    gl.uniform4f(u.water, ...v.water);
+    gl.uniform2f(u.drift, ...v.drift);
+    gl.uniform3f(u.night, ...v.night);
+    gl.uniform3fv(u.near, v.ink[0]);
+    gl.uniform3fv(u.far, v.ink[1]);
+    gl.uniform3fv(u.stain, v.ink[2]);
+    blit(target);
+}
+
+const landPace = newPace();
+function drawLand (target) {
+    const L = land, n = LAND.RANGES, width = target == null ? gl.drawingBufferWidth : target.width, height = target == null ? gl.drawingBufferHeight : target.height;
+    const aspect = width / height, sheet = paperSheet(width, height), mist = landMist(L), sun = L.sun, K = L.skein;
+    L.texture = landTexture(L.texture, landRows(L));
     L.ranges.forEach((range, i) => {
         const t = (i - L.travel) / (n - 1), zoom = landZoom(t);
         landRange.set([landFoot(t), landTall(t), t, (i + 0.5) / n], i * 4);
         landPlace.set([(0.5 - 0.5 / zoom + range.shift) * L.aspect + range.from * 7, zoom, range.show * stepUp(-0.125, -0.10, t), range.from * 3], i * 4);
     });
-    const { program, uniforms: u } = landPrograms.land, ink = landInk(), sun = L.sun;
-    gl.useProgram(program);
-    gl.uniform1i(u.uRanges, 0);
-    gl.uniform1i(u.uBrush, L.brush.attach(1));
-    gl.uniform1i(u.uSheet, sheet.attach(2));
-    gl.uniform1i(u.uMist, mist.attach(3));
-    gl.uniform4fv(u['range[0]'], landRange);
-    gl.uniform4fv(u['place[0]'], landPlace);
-    gl.uniform4f(u.frame, width / height, 1 / height, config.BRIGHTNESS, dyeGain());
     // (above a lake everything is drawn together: what is in the sky has to come down with it)
-    const lake = config.COMPOSITION === 'MIRROR', aspect = width / height, high = y => lake ? (y - LAND.SHORE) / LAND.ABOVE : y;
-    gl.uniform4f(u.water, lake ? LAND.SHORE : 0, lake ? LAND.ABOVE : 1, L.ripple, L.stirred);
-    gl.uniform4f(u.sun, sun.x, high(0.62 + 0.24 * sun.up), 0.062 * Math.min(1, 0.6 + 0.4 * aspect), Math.min(1, sun.up * 1.6));
+    const lake = config.COMPOSITION === 'MIRROR', high = y => lake ? (y - LAND.SHORE) / LAND.ABOVE : y;
     L.geese.forEach((g, k) => {
-        const back = Math.ceil(k / 2), side = k % 2 ? 1 : -1, K = L.skein;
+        const back = Math.ceil(k / 2), side = k % 2 ? 1 : -1;
         landGeese.set([K.at - K.way * (0.036 * back + 0.005 * side) / Math.max(1, aspect) * 1.6, high(K.high + 0.015 * back * side - 0.012 * back - 0.008 * g.tip), k < K.size ? 0.0185 - 0.0010 * back : 0.0001, g.tip], k * 4);
     });
-    gl.uniform4fv(u['goose[0]'], landGeese);
-    gl.uniform2f(u.drift, L.drift, 0.21 * L.drift);
-    gl.uniform3f(u.night, landNight() ? 1 : 0, config.MATERIAL === 'OIL' ? 1 : 0, config.MATERIAL_TINT);
-    gl.uniform3fv(u.near, ink[0]);
-    gl.uniform3fv(u.far, ink[1]);
-    gl.uniform3fv(u.stain, ink[2]);
-    blit(target);
+    landPaint(target, {
+        rows: L.texture, sheet, mist, thick: dyeGain(), strong: config.BRIGHTNESS, night: landNight(), ink: landInk(), drift: [L.drift, 0.21 * L.drift],
+        water: lake ? [LAND.SHORE, LAND.ABOVE, L.ripple, L.stirred] : [0, 1, 0, 0],
+        sun: [sun.x, high(0.62 + 0.24 * sun.up), 0.062 * Math.min(1, 0.6 + 0.4 * aspect), Math.min(1, sun.up * 1.6)],
+    });
+}
+
+// ============================================================
+// SCROLL — a whole song as one long landscape, to look along, to save and to share (the "scroll" switch).
+//
+// While there is sound a piece is being written down: how loud eight ranges of pitch are, twenty times a
+// second, and where the drums come back after a break. Nothing else is kept, and it stays on this device.
+// A piece begins with the first sound after a rest, and the last few are kept until the page is closed. An
+// audio file can also be read from end to end at once, without playing it (scrollRead).
+//
+// From that the land is laid out, from left to right as time goes by. The bass is the nearest range and the
+// treble the farthest; each mountain stands at the loudest moment of its stretch, as high as that was loud;
+// where a range of pitch falls silent there is mist. A red sun marks the drums coming back (or, in a song
+// where they never do, the loudest passage), and at every full minute wild geese go by, each time one more.
+// It is painted by the shader of the mode (see LANDSCAPE), some hundred columns at a time, and put together
+// on the page.
+//
+// Lengths along it are in heights of the picture, as there.
+// ============================================================
+const SCROLL = {
+    RANGES: [[30, 80], [80, 150], [150, 250], [250, 400], [400, 700], [700, 1200], [1200, 2500], [2500, 9000]],     // Hz, from the nearest to the farthest
+    RATE: 20,               // columns a second
+    LONGEST: 900,           // seconds a piece can last
+    KEPT: 6,                // pieces kept
+    LEAST: 5,               // seconds: what is shorter is forgotten when the next begins
+    REST: 2.5,              // seconds without sound that end a piece
+    SPEED: 0.08,            // how far a second goes along the scroll; half as far when it would get longer than
+    LENGTH: 24,             // this
+    TILE: 480,              // columns painted at a time,
+    EDGE: 16,               // and beyond them on either side, for what looks past the edge
+    HEAD: 0.35, TAIL: 0.72, // blank paper before the first sound and after the last
+};
+// a number from 0 to 1 that is always the same for the same two: the land has to come out alike however often it is painted
+const scrollChance = (a, b) => { const x = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return x - Math.floor(x); };
+
+// ---- what is written down
+
+class ScrollPiece {
+    constructor (name = '') {
+        this.name = name;                       // a file's, or none
+        this.at = new Date();
+        this.n = 0;                             // columns written
+        this.loud = new Uint8Array(SCROLL.RANGES.length * SCROLL.RATE * 60);        // a byte for each range in each, in decibels as Rhythm has them
+        this.drops = [];                        // columns
+        this.time = 0; this.quiet = 0;
+        this.power = new Float64Array(SCROLL.RANGES.length); this.frames = 0;
+        this.peak = 0;                          // the loudest frame
+        this.done = false;                      // whether more will come
+    }
+    get seconds () { return this.n / SCROLL.RATE; }
+
+    // One frame. bytes: its spectrum (see Rhythm), or null; R: its rhythm; notes: MIDI instruments (see NoteRhythm).
+    hear (bytes, binHz, R, dt, notes) {
+        if (this.done) return;
+        let all = 0;
+        SCROLL.RANGES.forEach(([lo, hi], i) => {
+            let sum = 0;
+            if (bytes) {
+                const from = Math.max(1, Math.round(lo / binHz)), to = Math.max(from, Math.round(hi / binHz) - 1);
+                for (let k = from; k <= to; k++) { const a = RHYTHM_AMP[bytes[k]]; sum += a * a; }
+                sum /= to - from + 1;
+            }
+            if (notes) for (const N of notes) { const v = N.bands[[0, 0, 1, 2, 2, 3, 4, 5][i]]; sum += 0.0004 * v * v * v * v; }
+            this.power[i] += sum; all += sum;
+        });
+        this.frames++;
+        this.peak = Math.max(this.peak, all);
+        this.quiet = R.loudness < 0.03 || all < 0.0003 * this.peak ? this.quiet + dt : 0;
+        if (R.drop && (!this.drops.length || this.n - this.drops[this.drops.length - 1] > 2 * SCROLL.RATE)) this.drops.push(this.n);
+        this.time += dt;
+        const upto = Math.floor(this.time * SCROLL.RATE), m = SCROLL.RANGES.length;
+        if (upto <= this.n) return;
+        if (upto * m > this.loud.length) { const more = new Uint8Array(Math.max(upto * m, this.loud.length * 2)); more.set(this.loud); this.loud = more; }
+        for (; this.n < upto; this.n++) for (let i = 0; i < m; i++)
+            this.loud[this.n * m + i] = Math.max(0, Math.min(255, Math.round(255 * (10 * Math.log10(this.power[i] / this.frames + 1e-13) - RHYTHM_MIN_DB) / (RHYTHM_MAX_DB - RHYTHM_MIN_DB))));
+        this.power.fill(0); this.frames = 0;
+    }
+    // No more will come: without the silence at its end.
+    end () {
+        if (this.done) return;
+        this.done = true;
+        this.n = Math.max(0, this.n - Math.floor(this.quiet * SCROLL.RATE));
+    }
+}
+
+const scroll = { pieces: [], now: null, loops: new Map(), heard: 0 };
+// once a frame, after the sound has been analysed
+function scrollHear (audio) {
+    const R = audio.mainRhythm, sources = audio.sources || [], now = performance.now(), dt = Math.min(1, (now - scroll.heard) / 1000);     // (by the clock, however slow the frames are)
+    scroll.heard = now;
+    if (!R || !audio.beatData) return;
+    let P = scroll.now;
+    if (P) {
+        // a file that starts again from its beginning is a new piece
+        let again = false;
+        for (const s of sources) if (s.kind === 'file' && s.mediaEl) { const at = s.mediaEl.currentTime; if (at < (scroll.loops.get(s.id) || 0) - 1) again = true; scroll.loops.set(s.id, at); }
+        if (again || P.quiet > SCROLL.REST || P.seconds >= SCROLL.LONGEST) { P.end(); P = scroll.now = null; }
+    }
+    if (!P) {
+        if (!(R.loudness > 0.2)) return;
+        P = scroll.now = scrollKeep(new ScrollPiece());
+    }
+    const notes = sources.filter(s => s.kind === 'midi').map(s => s.rhythm);
+    P.hear(audio.beatData, audio.binToHz, R, dt, notes.length ? notes : null);
+}
+function scrollKeep (piece) {
+    const list = scroll.pieces;
+    if (list.length && list[list.length - 1].done && list[list.length - 1].seconds < SCROLL.LEAST) list.pop();
+    list.push(piece);
+    if (list.length > SCROLL.KEPT) list.shift();
+    return piece;
+}
+
+// The spectrum an analyser gives (2048 samples, no smoothing, in Rhythm's bytes), for sound that is not being played: of two
+// stretches at a time, a and b (2048 samples each), into the bytes of A and B.
+function spectrumReader () {
+    const N = 2048, re = new Float64Array(N), im = new Float64Array(N), cos = new Float64Array(N / 2), sin = new Float64Array(N / 2), bell = new Float64Array(N), order = new Uint16Array(N);
+    for (let i = 0; i < N; i++) { bell[i] = 0.42 - 0.5 * Math.cos(2 * Math.PI * i / N) + 0.08 * Math.cos(4 * Math.PI * i / N); order[i] = (order[i >> 1] >> 1) | (i & 1 ? N >> 1 : 0); }
+    for (let i = 0; i < N / 2; i++) { cos[i] = Math.cos(2 * Math.PI * i / N); sin[i] = -Math.sin(2 * Math.PI * i / N); }
+    const byte = power => power > 0 ? Math.max(0, Math.min(255, Math.floor(255 * (10 * Math.log10(power / (N * N)) - RHYTHM_MIN_DB) / (RHYTHM_MAX_DB - RHYTHM_MIN_DB)))) : 0;
+    return (a, b, A, B) => {
+        for (let i = 0; i < N; i++) { const j = order[i]; re[j] = a[i] * bell[i]; im[j] = b[i] * bell[i]; }
+        for (let size = 2; size <= N; size *= 2) {
+            const half = size / 2, by = N / size;
+            for (let i = 0; i < N; i += size) for (let j = i, k = 0; j < i + half; j++, k += by) {
+                const x = re[j + half] * cos[k] - im[j + half] * sin[k], y = re[j + half] * sin[k] + im[j + half] * cos[k];
+                re[j + half] = re[j] - x; im[j + half] = im[j] - y; re[j] += x; im[j] += y;
+            }
+        }
+        for (let k = 0; k < N / 2; k++) {
+            const m = (N - k) % N, ar = re[k] + re[m], ai = im[k] - im[m], br = im[k] + im[m], bi = re[m] - re[k];
+            A[k] = byte((ar * ar + ai * ai) / 4); B[k] = byte((br * br + bi * bi) / 4);
+        }
+    };
+}
+// how long an audio file plays, seconds; NaN if that cannot be told without decoding it
+const playingTime = file => new Promise(done => {
+    const el = new Audio(), url = URL.createObjectURL(file), end = seconds => { URL.revokeObjectURL(url); done(seconds); };
+    el.preload = 'metadata';
+    el.onloadedmetadata = () => end(el.duration);
+    el.onerror = () => end(NaN);
+    setTimeout(end, 3000, NaN);
+    el.src = url;
+});
+// Reads an audio file from end to end, a little in every frame, into a piece of its own, which can be looked at meanwhile.
+// begun: called with it when it is there.
+async function scrollRead (file, begun) {
+    const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext, data = await file.arrayBuffer(), context = new Offline(1, 1, 44100);
+    const sound = await new Promise((done, failed) => { const p = context.decodeAudioData(data, done, failed); if (p && p.catch) p.catch(failed); });
+    const N = 2048, rate = sound.sampleRate, hop = rate / 60, length = Math.min(sound.length, SCROLL.LONGEST * rate), frames = Math.floor(length / hop);
+    const channels = Array.from({ length: sound.numberOfChannels }, (_, i) => sound.getChannelData(i)), read = spectrumReader(), R = new Rhythm(rate / N, N / 2);
+    const part = [new Float32Array(N), new Float32Array(N)], bytes = [new Uint8Array(N / 2), new Uint8Array(N / 2)];
+    const piece = scrollKeep(new ScrollPiece(file.name.replace(/\.[^.]+$/, '')));
+    piece.whole = frames / 60;                  // how long it will be, seconds
+    if (begun) begun(piece);
+    let last = performance.now();
+    for (let f = 0; f < frames;) {
+        // (a third of the time, however long the frames are)
+        const now = performance.now(), until = now + Math.max(8, 0.33 * (now - last));
+        last = now;
+        while (f < frames && performance.now() < until) {
+            part.forEach((p, i) => {
+                const from = Math.round((f + i) * hop) - N;
+                p.fill(0);
+                for (const c of channels) for (let k = Math.max(0, -from); k < N && from + k < length; k++) p[k] += c[from + k] / channels.length;
+            });
+            read(part[0], part[1], bytes[0], bytes[1]);
+            for (let i = 0; i < 2 && f < frames; i++, f++) {
+                R.update(bytes[i], f * 1000 / 60, 1.5, 150);
+                if (piece.n || R.loudness > 0.05) piece.hear(bytes[i], rate / N, R, 1 / 60, null);
+            }
+        }
+        await new Promise(requestAnimationFrame);
+        if (!scroll.pieces.includes(piece)) return null;
+    }
+    piece.end();
+    return piece;
+}
+
+// ---- how the land lies
+
+// What of a piece is where, if a column takes up `step`. Returns that and { long: how long the land is, tops: how loud each range
+// gets, ranges: [{ ground, hills }], suns }
+function scrollLay (P, step) {
+    const m = SCROLL.RANGES.length, n = P.n;
+    landForms();
+    // how loud each range is, over a moment (`length`, in heights)
+    const soft = (v, length) => {
+        const k = 1 - Math.exp(-step / length), out = new Float32Array(n);
+        for (let i = 0, x = v[0] || 0; i < n; i++) out[i] = x += (v[i] - x) * k;
+        for (let i = n - 1, x = out[n - 1] || 0; i >= 0; i--) out[i] = x += (out[i] - x) * k;
+        return out;
+    };
+    const heard = SCROLL.RANGES.map((_, i) => { const v = new Float32Array(n); for (let k = 0; k < n; k++) v[k] = RHYTHM_AMP[P.loud[k * m + i]]; return soft(v, 0.012); });
+    const tops = heard.map(v => v.reduce((a, b) => Math.max(a, b), 0)), top = Math.max(...tops, RHYTHM_SILENCE * 10);
+    const ranges = heard.map((v, i) => {
+        // as high as the moment is loud, and the passage it is in: a quiet verse is low country, a chorus high mountains
+        const most = Math.max(tops[i], 0.01 * top), passage = soft(v, 0.22), all = Math.max(passage.reduce((a, b) => Math.max(a, b), 0), 0.005 * top), hills = [];
+        const high = v.map((a, k) => Math.pow(a / most, 0.45) * Math.pow(Math.min(1, passage[k] / all), 0.75));
+        // a mountain in every stretch, where it is loudest; of two that stand too close the higher
+        const gap = [0.31, 0.27, 0.25, 0.23, 0.22, 0.21, 0.21, 0.22][i], every = gap / step;
+        for (let j = 0; j * every < n; j++) {
+            let at = Math.floor(j * every);
+            for (let k = at, to = Math.min(n, (j + 1) * every); k < to; k++) if (high[k] > high[at]) at = k;
+            const hill = { x: (at + 0.5) * step, high: high[at] * (0.62 + 0.62 * scrollChance(i + 1, j)), wide: gap * (0.85 + 0.75 * scrollChance(i + 11, j)), form: Math.floor(scrollChance(i + 21, j) * landPeaks.length), back: scrollChance(i + 31, j) < 0.5 };
+            const last = hills[hills.length - 1];
+            if (last && hill.x - last.x < 0.5 * gap) { if (hill.high <= last.high) continue; hills.pop(); }
+            hills.push(hill);
+        }
+        return { ground: soft(high, 0.10), hills };
+    });
+    // The drums came back: where the bass is a good deal louder than just before, if that was heard at the time (see Rhythm's
+    // drop), and where it stays a great deal louder, if not.
+    const second = SCROLL.RATE, sums = new Float64Array(n + 1), often = Math.min(4 * second, n >> 1), found = [], suns = [];
+    for (let k = 0; k < n; k++) sums[k + 1] = sums[k] + heard[0][k] + heard[1][k];
+    const mean = (a, b) => (sums[Math.min(n, b)] - sums[Math.max(0, a)]) / Math.max(1, Math.min(n, b) - Math.max(0, a));
+    let full = 0, best = 0;
+    for (let k = 0; k + often <= n; k += second) { const loud = mean(k, k + often); if (loud > full) { full = loud; best = k + often / 2; } }
+    const rise = (k, over) => k < 6 * second || k > n - 2 * second ? 0 : (mean(k, k + over) - mean(k - over, k)) / (full || 1);
+    for (const k of P.drops) { const much = rise(k, 2 * second); if (much > 0.12) found.push({ k, much: 1 + much }); }
+    for (let k = 0; k < n; k++) {
+        const much = rise(k, 4 * second);
+        if (much > 0.4 && much >= rise(k - 1, 4 * second) && much > rise(k + 1, 4 * second)) found.push({ k, much });
+    }
+    // (the surest first, and none too near to another)
+    for (const { k } of found.sort((a, b) => b.much - a.much)) { const x = k * step + 0.10; if (suns.every(other => Math.abs(x - other) > 0.9)) suns.push(x); }
+    if (P.done && !suns.length && n > 20 * second) suns.push(best * step);
+    return { step, long: n * step, tops, ranges, suns };
+}
+
+// (all its ranges are up at once, so the near ones are lower than in the mode, or they would hide the others)
+const scrollTall = t => landTall(t) * (0.72 + 0.62 * t);
+// The heights of LAND.COLUMNS columns from `first` on, for the shader (see landRows).
+const scrollBytes = new Uint8Array(LAND.COLUMNS * LAND.RANGES * 4);
+function scrollRows (lay, first, open) {
+    const N = LAND.COLUMNS, m = lay.ranges.length, sum = landSum, last = LAND.OUTLINE, { step, long } = lay;
+    landWet.fill(0);
+    lay.ranges.forEach(({ ground, hills }, i) => {
+        const n = ground.length, from = (first + 0.5) * step, x = k => from + k * step;
+        for (let k = 0; k < N; k++) {
+            const g = first + k, h = 0.62 * (g < 0 || g >= n ? 0 : ground[g]) * landLowAt(0.37 * i + 0.5 * x(k));
+            sum[k] = h * h * h * h;
+        }
+        for (const hill of hills) {
+            const a = Math.max(0, Math.ceil((hill.x - hill.wide - from) / step)), b = Math.min(N - 1, Math.floor((hill.x + hill.wide - from) / step)), form = landPeaks[hill.form];
+            for (let k = a; k <= b; k++) {
+                const u = (x(k) - hill.x) / hill.wide, at = (hill.back ? 1 - u : 1 + u) * 0.5 * last, j = Math.min(last - 1, Math.max(0, Math.floor(at))), h = hill.high * (form[j] + (form[j + 1] - form[j]) * (at - j));
+                sum[k] += h * h * h * h;
+            }
+        }
+        // the land begins and ends in the mist (and where more is still to come it is only just rising)
+        for (let k = 0; k < N; k++) sum[k] = Math.sqrt(Math.sqrt(sum[k])) * stepUp(-0.10, 0.30, x(k)) * stepUp(long + (open ? 0 : 0.10), long - (open ? 0.12 : 0.30), x(k));
+        landPack(scrollBytes, i, sum, landWet, scrollTall(i / (m - 1)) / step);
+    });
+    return scrollBytes;
+}
+
+// ---- how it is painted
+
+// One tile of it, onto a canvas of its own. S: what is on the page (see scrollShow).
+function scrollPaint (S, tile) {
+    const { lay, high } = S, m = lay.ranges.length, N = LAND.COLUMNS, wide = S.tile + 2 * S.edge, long = wide / high, from = (tile.first - SCROLL.EDGE) * lay.step, night = S.night;
+    if (!S.target || S.target.width !== wide || S.target.height !== high) {
+        releaseTarget(S.target); releaseTarget(S.sheet);
+        S.target = createFBO(wide, high, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+        S.sheet = createFBO(Math.round(wide * Math.min(1, 1600 / wide)), Math.round(high * Math.min(1, 1600 / wide)), gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    }
+    drawSheet(S.sheet, long, from);
+    S.rows = landTexture(S.rows, scrollRows(lay, tile.first - SCROLL.EDGE, S.open));
+    for (let i = 0; i < LAND.RANGES; i++) {
+        const t = Math.min(1, i / (m - 1)), zoom = landZoom(t);
+        landRange.set([landFoot(t) + 0.02, scrollTall(t), t, (i + 0.5) / LAND.RANGES], i * 4);
+        landPlace.set([from / zoom + 1.7 * i, zoom, i < m ? 1 : 0, 0.61 * i], i * 4);
+    }
+    // the sun that is nearest to the middle of the tile, and the geese of the minute that is
+    const near = (list, x) => list.reduce((a, b) => Math.abs(b - x) < Math.abs(a - x) ? b : a, 1e9), middle = from + long / 2;
+    const sun = near(lay.suns, middle), minute = Math.max(1, Math.round(middle / lay.step / SCROLL.RATE / 60)), geese = minute * 60 * SCROLL.RATE * lay.step;
+    for (let k = 0; k < LAND.GEESE; k++) {
+        const back = Math.ceil(k / 2), side = k % 2 ? 1 : -1, shown = k < minute + 2 && geese < lay.long;
+        landGeese.set([(geese - from - 0.034 * back - 0.005 * side) / long, 0.90 + 0.015 * back * side - 0.010 * back, shown ? 0.0165 - 0.0008 * back : 0.0001, 0.22 + 0.5 * scrollChance(minute, k)], k * 4);
+    }
+    landPaint(S.target, {
+        rows: S.rows, sheet: S.sheet, mist: S.sheet, thick: 0, strong: 1, night, ink: S.ink, drift: [0, 0], water: [0, 1, 0, 0],
+        sun: [(sun - from) / long, 0.86, 0.052, Math.abs(sun - middle) < long ? 1 : 0],
+    });
+    // onto the page: without what is beyond its edges, and the right way up
+    const w = tile.width, h = high, pixels = S.pixels && S.pixels.length === w * h * 4 ? S.pixels : S.pixels = new Uint8Array(w * h * 4), picture = new ImageData(w, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, S.target.fbo);
+    gl.readPixels(S.edge, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    for (let y = 0; y < h; y++) picture.data.set(pixels.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+    tile.canvas.width = w; tile.canvas.height = h;
+    const c = tile.canvas.getContext('2d');
+    c.putImageData(picture, 0, 0);
+    c.translate(-tile.first * lay.step * high, 0);
+    scrollWrite(c, S);
+}
+
+const scrollTime = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const scrollDay = d => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(x => String(x).padStart(2, '0'));
+const scrollClock = d => [d.getHours(), d.getMinutes()].map(x => String(x).padStart(2, '0'));
+
+// What is written on it: the time along its upper edge and, at its end, what it is, and a seal. c: a canvas to draw on, moved
+// so that the land begins at 0.
+function scrollWrite (c, S) {
+    const { lay, high: h, piece: P } = S, second = SCROLL.RATE * lay.step * h, ink = S.night[0] ? '222, 228, 238' : '38, 34, 32', face = getComputedStyle(document.body).fontFamily;
+    const type = (size, alpha, weight = 500) => { c.font = `${weight} ${(size * h).toFixed(1)}px ${face}`; c.fillStyle = `rgba(${ink}, ${alpha})`; };
+    const label = second * 30 > 1.5 * h ? 30 : 60, line = Math.max(1, 0.0014 * h);
+    type(0.017, 0.55);
+    c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+    for (let s = 0; s <= P.seconds + 0.01; s += label / 3) {
+        const named = s % label === 0;
+        c.fillRect(s * second - line / 2, 0, line, (named ? 0.018 : 0.009) * h);
+        if (named) c.fillText(scrollTime(s), s * second, 0.040 * h);
+    }
+    if (S.open) return;
+
+    // a line written downwards: Chinese sign by sign, anything else turned on its side. Returns where it ends.
+    const down = (text, x, y, size, alpha, weight, room) => {
+        type(size, alpha, weight);
+        if (/[\u2e80-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(text)) {
+            const signs = [...text], most = Math.floor(room / (1.16 * size));
+            if (signs.length > most) signs.splice(most - 1, signs.length, '…');
+            for (const sign of signs) { c.fillText(sign, x, y + 0.86 * size * h); y += 1.16 * size * h; }
+            return y;
+        }
+        const long = c.measureText(text).width;
+        if (long > room * h) { size = Math.max(0.55 * size, size * room * h / long); type(size, alpha, weight); }
+        while (text.length > 4 && c.measureText(text).width > room * h) text = text.slice(0, -2).trimEnd() + '…';
+        c.save();
+        c.translate(x, y); c.rotate(Math.PI / 2);
+        c.textAlign = 'left'; c.textBaseline = 'middle';
+        c.fillText(text, 0, 0);
+        const end = y + c.measureText(text).width;
+        c.restore();
+        return end;
+    };
+    const x = (lay.long + 0.36) * h, top = 0.16 * h, day = scrollDay(P.at).join('.'), clock = scrollClock(P.at).join(':');
+    const end = down(P.name || day, x, top, 0.040, 0.86, 600, 0.50);
+    down(`${P.name ? day : clock}  ${scrollTime(P.seconds)}`, x - 0.052 * h, top, 0.0185, 0.62, 500, 0.6);
+    const a = 0.062 * h, left = x - a / 2, y = end + 0.036 * h;
+    c.fillStyle = 'rgba(188, 52, 38, 0.94)';
+    c.fillRect(left, y, a, a);
+    c.strokeStyle = S.night[0] ? '#0b0c0f' : '#f0eada'; c.lineWidth = 0.082 * a; c.lineCap = 'round';
+    c.beginPath();
+    for (let k = 0; k <= 60; k++) { const turn = k / 60 * 2.6 * 2 * Math.PI, r = (0.03 + 0.33 * k / 60) * a; c.lineTo(left + a / 2 + r * Math.cos(turn), y + a / 2 + r * Math.sin(turn)); }
+    c.stroke();
+}
+
+// How a piece is going to be painted, `high` pixels high at most, and what of it has to be painted (again).
+// S: { piece, night, ink } and what an earlier call left in it.
+function scrollPlan (S, high) {
+    const P = S.piece, seconds = Math.max(P.seconds, P.done ? 0 : P.whole || 0, 1), open = !P.done;
+    let speed = SCROLL.SPEED;
+    while (seconds * speed > SCROLL.LENGTH) speed /= 2;
+    // (phones draw nothing larger than 16 million pixels)
+    if (!open) high = Math.min(high, Math.floor(Math.sqrt((isMobile() ? 16e6 : 60e6) / (SCROLL.HEAD + seconds * speed + SCROLL.TAIL))));
+    const edge = Math.round(SCROLL.EDGE * speed / SCROLL.RATE * high), tile = edge * SCROLL.TILE / SCROLL.EDGE;     // whole pixels, or the tiles would not meet
+    const again = !S.lay || S.high !== high || S.tile !== tile || S.open !== open, before = S.lay && S.lay.tops;
+    Object.assign(S, { high, edge, tile, open, lay: scrollLay(P, tile / SCROLL.TILE / high) });
+    const step = S.lay.step, head = Math.ceil(SCROLL.HEAD / step), columns = head + Math.ceil(seconds * SCROLL.RATE + (open ? 0.12 : SCROLL.TAIL) / step);
+    const louder = !before || S.lay.tops.some((v, i) => Math.abs(v - before[i]) > 0.07 * before[i]);
+    const from = again || louder ? -1e9 : S.n - Math.ceil(0.8 / step);
+    if (again) S.tiles = [];
+    S.n = P.n;
+    S.width = Math.ceil(columns * tile / SCROLL.TILE);
+    for (let k = 0; k * tile < S.width; k++) {
+        const t = S.tiles[k] || (S.tiles[k] = { first: k * SCROLL.TILE - head, canvas: document.createElement('canvas'), fresh: false }), width = Math.min(tile, S.width - k * tile);
+        if (!t.width) { t.canvas.width = width; t.canvas.height = high; }
+        if (t.width !== width || t.first + SCROLL.TILE > from) t.fresh = false;
+        t.width = width;
+    }
+    return S;
+}
+// The inks: the mode's own while it plays, or else black with a breath of indigo.
+function scrollStyle () {
+    const own = currentTrajectory === 'SHANSHUI';
+    return { night: own ? landNight() : [0, 0, 0], ink: landInk(own ? PALETTE : PRESETS.SHANSHUI._palette) };
+}
+function scrollRelease (S) {
+    releaseTarget(S.target); releaseTarget(S.sheet);
+    if (S.rows) gl.deleteTexture(S.rows);
+}
+const nextFrame = () => new Promise(requestAnimationFrame);
+// A piece as one picture, a canvas; of one that is still going on, what there is of it.
+async function scrollPicture (P) {
+    if (!P.done) { P = Object.assign(new ScrollPiece(P.name), P, { power: P.power.slice(), loud: P.loud.slice(), drops: P.drops.slice() }); P.end(); }
+    const S = scrollPlan({ piece: P, ...scrollStyle() }, 1200), whole = document.createElement('canvas');
+    whole.width = S.width; whole.height = S.high;
+    const c = whole.getContext('2d');
+    for (let k = 0; k < S.tiles.length; k++) {
+        scrollPaint(S, S.tiles[k]);
+        c.drawImage(S.tiles[k].canvas, k * S.tile, 0);
+        S.tiles[k].canvas.width = 0;
+        await nextFrame();
+    }
+    scrollRelease(S);
+    return whole;
+}
+
+// ---- on the page
+
+const scrollPart = name => document.getElementById('scroll-' + name);
+function setScroll (on) {
+    scrollPart('view').classList.toggle('hidden', !on);
+    scrollPart('toggle').classList.toggle('active', on);
+    if (scroll.view) { scrollRelease(scroll.view); scroll.view = null; }
+    scrollPart('roll').textContent = '';
+    if (on) scrollShow(scroll.pieces[scroll.pieces.length - 1] || null, true);
+}
+// Shows a piece; newest: and the next one as soon as it begins.
+function scrollShow (piece, newest = false) {
+    if (scroll.view) scrollRelease(scroll.view);
+    scroll.view = { piece, newest, laid: 0, follow: !!piece && !piece.done && !piece.whole, ...scrollStyle() };
+    scrollPart('roll').textContent = '';
+    scrollPart('view').classList.toggle('night', !!scroll.view.night[0]);
+    scrollPart('save').textContent = t('Save picture');
+    scrollPart('save').disabled = !piece;
+    scrollNote('');
+    scrollList();
+}
+function scrollNote (text) { const el = scrollPart('note'); if (el.textContent !== text) el.textContent = text; }
+function scrollList () {
+    const list = scrollPart('pieces');
+    list.textContent = '';
+    if (scroll.pieces.length > 1) for (const P of scroll.pieces) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = P.name || scrollClock(P.at).join(':');
+        b.classList.toggle('active', !!scroll.view && scroll.view.piece === P);
+        b.addEventListener('click', () => scrollShow(P));
+        list.appendChild(b);
+    }
+    scroll.listed = scroll.pieces.length;
+}
+// Once a frame, while it is on the page.
+function scrollTend () {
+    const S = scroll.view;
+    if (!S) return;
+    const latest = scroll.pieces[scroll.pieces.length - 1], P = S.piece, now = performance.now();
+    if (latest && (!P || (S.newest && latest !== P))) { scrollShow(latest, true); return; }
+    if (scroll.listed !== scroll.pieces.length) scrollList();
+    if (!P) { scrollPart('info').textContent = ''; scrollNote(t('Nothing heard yet. Play some music, and it is painted from left to right as it goes by; or pick an audio file, and the whole song is painted at once.')); return; }
+    if (!landReady()) { if (landPrograms.state === 'failed') scrollNote(t('This graphics card cannot paint it.')); return; }
+    const strip = scrollPart('strip'), roll = scrollPart('roll');
+    if (P.n && (!S.lay || S.open === P.done || (P.n !== S.n && now - S.laid > 500))) {
+        const old = S.tiles;
+        scrollPlan(S, Math.min(1000, Math.max(480, Math.round(strip.clientHeight * Math.min(2, window.devicePixelRatio || 1)))));
+        if (S.tiles !== old) roll.textContent = '';
+        for (const tile of S.tiles) if (!tile.canvas.parentNode) roll.appendChild(tile.canvas);
+        S.laid = now;
+    }
+    if (!S.lay) return;
+    // one tile in a frame, those in view first
+    const scale = strip.clientHeight / S.high, seen = tile => { const k = S.tiles.indexOf(tile) * S.tile * scale; return k < strip.scrollLeft + strip.clientWidth && k + S.tile * scale > strip.scrollLeft; };
+    const stale = S.tiles.filter(tile => !tile.fresh), tile = stale.find(seen) || stale[0];
+    if (tile) { scrollPaint(S, tile); tile.fresh = true; }
+    if (S.follow) strip.scrollLeft = strip.scrollWidth;
+    const info = (P.name || `${scrollDay(P.at).join('-')} ${scrollClock(P.at).join(':')}`) + ' · ' + scrollTime(P.seconds) + (P.done ? '' : ' · ' + (P.whole ? t('Reading…') : t('Listening…')));
+    if (scrollPart('info').textContent !== info) scrollPart('info').textContent = info;
+}
+async function scrollSave () {
+    const S = scroll.view, button = scrollPart('save');
+    if (!S || !S.piece || !S.piece.n || button.disabled) return;
+    // a phone gives it to the share sheet, from where it goes to the photos or to someone; that has to happen soon after a tap
+    const share = async file => {
+        try { await navigator.share({ files: [file] }); }
+        catch (e) { if (e.name !== 'AbortError') { S.file = file; button.textContent = t('Ready: tap to share'); return; } }
+        S.file = null; button.textContent = t('Save picture');
+    };
+    if (S.file) { share(S.file); return; }
+    button.disabled = true; button.textContent = t('Painting…');
+    try {
+        const P = S.piece, picture = await scrollPicture(P), blob = await new Promise(done => picture.toBlob(done, 'image/jpeg', 0.92));
+        picture.width = 0;
+        if (!blob) throw new Error('no picture');
+        const name = `swirl ${P.name || scrollDay(P.at).join('-') + ' ' + scrollClock(P.at).join('.')}.jpg`.replace(/[\\/:*?"<>|]/g, '_'), file = new File([blob], name, { type: 'image/jpeg' });
+        button.disabled = false; button.textContent = t('Save picture');
+        if (isPhoneOrTablet() && navigator.canShare && navigator.canShare({ files: [file] })) { await share(file); return; }
+        const url = URL.createObjectURL(blob);
+        downloadURI(name, url);
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        button.textContent = t('Saved ✓');
+    } catch (e) {
+        console.warn('Scroll not saved:', e);
+        button.textContent = t('See console');
+    }
+    button.disabled = false;
+    setTimeout(() => { if (!S.file) button.textContent = t('Save picture'); }, 1600);
+}
+function initScroll () {
+    const strip = scrollPart('strip'), input = scrollPart('input');
+    scrollPart('toggle').addEventListener('click', () => setScroll(!scroll.view));
+    scrollPart('close').addEventListener('click', () => setScroll(false));
+    scrollPart('save').addEventListener('click', scrollSave);
+    scrollPart('again').addEventListener('click', () => {
+        if (scroll.now) { scroll.now.end(); scroll.now = null; }
+        if (scroll.view) scroll.view.newest = true;
+    });
+    scrollPart('file').addEventListener('click', () => input.click());
+    input.addEventListener('change', async () => {
+        const file = input.files[0];
+        input.value = '';
+        if (!file) return;
+        scrollPart('info').textContent = file.name + ' · ' + t('Reading…');
+        // (it is decoded as a whole, which would take more memory than a phone has)
+        if (await playingTime(file) > SCROLL.LONGEST) { scrollNote(t('That is longer than 15 minutes. Play it instead, and it is painted as it goes by.')); return; }
+        try { await scrollRead(file, piece => scrollShow(piece)); }
+        catch (e) { console.warn('Scroll: file not read:', e); scrollNote(t('Couldn’t read that file.')); }
+    });
+    window.addEventListener('keydown', e => { if (e.key === 'Escape' && scroll.view) setScroll(false); });
+    // along it: a finger, the wheel either way, or dragging it with the mouse; at its end it stays with what is still coming
+    strip.addEventListener('scroll', () => { if (scroll.view && scroll.view.piece) scroll.view.follow = !scroll.view.piece.whole && strip.scrollLeft + strip.clientWidth > strip.scrollWidth - 60; }, { passive: true });
+    strip.addEventListener('wheel', e => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { strip.scrollLeft += e.deltaY; e.preventDefault(); } }, { passive: false });
+    let held = null;
+    strip.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' && e.button === 0) { held = e.clientX + strip.scrollLeft; strip.setPointerCapture(e.pointerId); } });
+    strip.addEventListener('pointermove', e => { if (held !== null) strip.scrollLeft = held - e.clientX; });
+    for (const end of ['pointerup', 'pointercancel']) strip.addEventListener(end, () => { held = null; });
 }
 
 // The rigs RANDOM and MIX play (see RIGS). Those drawn round the middle of the screen go one at
@@ -7601,6 +8148,7 @@ const STRINGS = {
         'present': '展示',
         'autoplay': '自动播放',
         'surround': '环绕',
+        'handscroll': '长卷',
         'OFF': '关',
         'Flow': '流彩',
         'Smoke': '烟雾',
@@ -7634,6 +8182,27 @@ const STRINGS = {
         'Plain': '原样',
         'Mirror': '镜像',
         'Push in': '向前推进',
+
+        // ── Handscroll ──────────────────────────────────────────
+        'Handscroll': '长卷',
+        'Close': '关闭',
+        'Save picture': '保存图片',
+        'Paint an audio file': '画一个音频文件',
+        'Begin a new one now': '从现在重新开始',
+        'Near mountains: bass. Far ones: treble. A red sun: the drums come back. Wild geese: another minute has passed.':
+            '近山是低音，远山是高音。红日升在鼓重新进来的地方，每过一分钟飞过一行雁。',
+        'Near mountains: bass. Far ones: treble. A full moon: the drums come back. Wild geese: another minute has passed.':
+            '近山是低音，远山是高音。圆月升在鼓重新进来的地方，每过一分钟飞过一行雁。',
+        'That is longer than 15 minutes. Play it instead, and it is painted as it goes by.':
+            '这个文件超过 15 分钟。直接播放它，长卷会边放边画。',
+        'Nothing heard yet. Play some music, and it is painted from left to right as it goes by; or pick an audio file, and the whole song is painted at once.':
+            '还没有听到声音。放一首歌，它会从左到右一点点画出来；也可以选一个音频文件，一次画完整首。',
+        'This graphics card cannot paint it.': '这台设备的显卡画不了长卷。',
+        'Couldn’t read that file.': '读不了这个文件。',
+        'Listening…': '正在听…',
+        'Reading…': '正在读…',
+        'Painting…': '正在画…',
+        'Ready: tap to share': '画好了，点一下分享',
 
         // ── Source picker / overlay ─────────────────────────────
         'Audio-reactive fluid simulation. Enable your microphone to begin.':
@@ -9199,6 +9768,7 @@ window.addEventListener('DOMContentLoaded', () => {
     // Autoplay: the scene changes by itself, on the beat (see AUTOPLAY)
     document.getElementById('autoplay-toggle').addEventListener('click', () => setAutoplay(!AUTOPLAY.on));
     document.getElementById('surround-toggle').addEventListener('click', () => { setSurround(!AUDIO.SURROUND); refreshPanel(); });
+    initScroll();
     setSurround(AUDIO.SURROUND);        // as saved
 
     // Filter tab bar — keeps tabs + panel select in sync via filterState
@@ -9288,6 +9858,8 @@ window.addEventListener('DOMContentLoaded', () => {
 const __origApplyInputs = applyInputs;
 applyInputs = function () {
     if (window.__audio) window.__audio.tick();
+    if (window.__audio && window.__audio.ready) scrollHear(window.__audio);
+    scrollTend();
     autoplayTick();
     __origApplyInputs();
 };

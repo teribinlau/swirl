@@ -78,6 +78,13 @@ music and the fluid responds in colour, intensity and rhythm.
   towards you, faster on every kick); any of them stacks with any mode,
   material and filter. In Shanshui, Mirror is a lake and Push in walks into the
   mountains
+- **Handscroll** (the switch above Surround) — a whole song as one long
+  landscape: the bass is the near mountains, the treble the far ones, a red sun
+  stands where the drums come back, and wild geese go by at every full minute.
+  While there is sound the last pieces are kept, up to 15 minutes each, and only
+  until the page is closed; an audio file can also be painted at once, without
+  playing it. *Save picture* gives a JPEG 1200 pixels high (a phone offers it to
+  its share sheet). Nothing leaves the device
 - **Brightness and highlights** — every mode has its own exposure, and bright
   colours keep their hue instead of burning out to white; both are sliders in
   Settings › Effects
