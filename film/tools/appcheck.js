@@ -1,7 +1,10 @@
 // Smoke test of the app on its own (no film stage): loads ../public in WebGL 2, in WebGL 1 and as
 // a phone in portrait, clicks through every mode with the browser's fake microphone playing, then
 // draws one mode on paper, in the mirrors, in both and pushed in (the paper has to be a light picture,
-// with dark text over it) and the mountains with their lake, on foot and by night, runs the Random trajectory and autoplay for a few seconds each, then instruments: a fake MIDI drum
+// with dark text over it) and the mountains with their lake, on foot and by night: each scene has to
+// flow in over the one before and leave nothing of it. Then the picture draws together, as before a
+// drop, and is let go; a short song made up here is painted as a scroll and saved. It runs the Random
+// trajectory and autoplay for a few seconds each, then instruments: a fake MIDI drum
 // kit played into Mix with an effect of its own, and the second input of the fake (stereo) microphone
 // as a source; then Surround, with the microphone panned hard to one side and to the other: it must
 // be heard there and the main picture must move into that half of the screen; and reports page
@@ -18,6 +21,20 @@ const CONFIGS = [
     { name: 'webgl1', context: { viewport: { width: 1280, height: 720 } }, webgl1: true },
     { name: 'phone', context: { ...devices['Pixel 5'] } },
 ];
+// Twenty seconds of music as a wav file: kicks from the beginning, none from 7 s on, and again from 13 s; over them a chord and hats.
+function song () {
+    const rate = 22050, seconds = 20, wav = Buffer.alloc(44 + 2 * rate * seconds);
+    wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(2 * rate, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
+    let noise = 1;
+    for (let i = 0; i < rate * seconds; i++) {
+        const t = i / rate, beat = t % 0.5, half = (t + 0.25) % 0.5, chord = [220, 277.2, 329.6, 880].reduce((sum, f) => sum + Math.sin(6.2832 * f * t), 0);
+        noise = (noise * 16807) % 2147483647;
+        const kick = t < 7 || t >= 13 ? Math.exp(-beat / 0.12) * Math.sin(6.2832 * (50 * beat + 4 * (1 - Math.exp(-beat / 0.03)))) : 0;
+        wav.writeInt16LE(Math.round(32000 * Math.max(-1, Math.min(1, 0.6 * kick + 0.04 * chord + 0.06 * Math.exp(-half / 0.03) * (noise / 1073741823 - 1)))), 44 + 2 * i);
+    }
+    return wav;
+}
 (async () => {
     const srv = await require('./serve').start();
     const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] });
@@ -94,20 +111,64 @@ const CONFIGS = [
             return sum / (data.length / 4 * 3 * 255);
         };
         const pick = (row, name) => page.evaluate(([r, n]) => document.querySelector(`.${r}s button[data-${r}="${n}"]`).click(), [row, name]);
+        // What was picked flows in over the picture before (see WASH in the app), and then nothing is left of that. (The page
+        // itself keeps count of the washes: without a GPU one may be over in two or three frames.)
+        await page.evaluate(() => { const seen = window.__washes = new Set(); (function watch () { if (washing) seen.add(washing); requestAnimationFrame(watch); })(); });
+        const flows = () => page.waitForFunction(() => __washes.size && !washing && !wash.next, null, { timeout: 15000 }).then(() => page.evaluate(() => { __washes.clear(); return true; }), () => false);
         const looks = [];
         const land = await page.evaluate(() => typeof landReady === 'function' && landReady());
         if (!land) row.push('no mountains on this GPU: mist');
         for (const [mode, material, composition] of [['AQUA', 'DEFAULT', 'MIRROR'], ['AQUA', 'PAPER', 'MIRROR'], ['AQUA', 'PAPER', 'PLAIN'], ['AQUA', 'PAPER', 'PUSH'], ['AQUA', 'DEFAULT', 'PUSH'], ['AQUA', 'DEFAULT', 'PLAIN'],
             ...land ? [['SHANSHUI', 'DEFAULT', 'PLAIN'], ['SHANSHUI', 'DEFAULT', 'MIRROR'], ['SHANSHUI', 'PAPER', 'PUSH'], ['SHANSHUI', 'CHROME', 'MIRROR'], ['SHANSHUI', 'OIL', 'PLAIN'], ['AQUA', 'DEFAULT', 'PLAIN']] : []]) {
             await pick('mode', mode); await pick('material', material); await pick('composition', composition);
+            const flowed = await flows();
             await page.waitForTimeout(700);
             const light = await brightness(), paper = material === 'PAPER' || (mode === 'SHANSHUI' && material === 'DEFAULT');
             const text = await page.evaluate(() => getComputedStyle(document.querySelector('.modes button.active')).color.match(/\d+/g).slice(0, 3).reduce((a, b) => a + +b, 0) / 765);
             const ok = paper ? light > 0.5 && text < 0.3 : light > 0.004 && light < 0.5 && text > 0.8;
-            if (!ok) failed = true;
-            looks.push(`${mode} ${material}+${composition} ${light.toFixed(3)}${ok ? '' : ' (WRONG)'}`);
+            if (!ok || !flowed) failed = true;
+            looks.push(`${mode} ${material}+${composition} ${light.toFixed(3)}${ok ? '' : ' (WRONG)'}${flowed ? '' : ' (DID NOT FLOW IN)'}`);
         }
         row.push('looks: ' + looks.join(', '));
+        // and at once, where flowing changes are switched off
+        await page.evaluate(() => { config.WASH = false; });
+        await pick('material', 'PAPER');
+        const atOnce = await page.evaluate(() => new Promise(res => requestAnimationFrame(() => requestAnimationFrame(() => res(config.MATERIAL === 'PAPER' && !washing)))));
+        await page.evaluate(() => { config.WASH = true; });
+        // Before a drop (see BUILD-UP in the app) the dark closes round the picture, and goes when that is let go. (The fake microphone
+        // has nothing to build up: what the app hears is put into its ears here. The left edge is looked at, halfway up, on the paper.)
+        const edge = async () => {
+            const { data, width, height } = PNG.sync.read(await page.screenshot());
+            let sum = 0, n = 0;
+            for (let y = Math.round(height * 0.4); y < height * 0.6; y++) for (let x = 0; x < width * 0.02; x++, n++) sum += data[4 * (y * width + x) + 1] / 255;
+            return sum / n;
+        };
+        const gathers = (hear, until) => page.evaluate(h => { build.ear.hear = eval(h); }, hear).then(() => page.waitForFunction(until, null, { timeout: 15000 }).catch(() => {}));
+        const open = await edge();
+        await gathers('() => { build.ear.freed = 0; build.ear.tension = 1; build.ear.beats = 12; }', () => gathering && gathering.depth > 0.75 && buildPrograms.state === 'ready');
+        const drawn = await edge();
+        await gathers('() => { build.ear.freed = build.ear.tension; build.ear.tension = 0; }', () => !gathering);
+        const freed = await edge();
+        await page.evaluate(() => { delete build.ear.hear; });
+        const gathered = drawn < 0.75 * open && freed > 0.9 * open;
+        row.push(`flowing changes off: ${atOnce ? 'at once' : 'NOT AT ONCE'}`, `build-up: the edge goes from ${open.toFixed(2)} to ${drawn.toFixed(2)} and back to ${freed.toFixed(2)}${gathered ? '' : ' (WRONG)'}`);
+        if (!atOnce || !gathered) failed = true;
+        await pick('material', 'DEFAULT');
+        // the scroll: a song read from a file, with a sun where its drums come back, and saved as a picture
+        if (land) {
+            await page.click('#scroll-toggle');
+            await page.setInputFiles('#scroll-input', { name: 'song.wav', mimeType: 'audio/wav', buffer: song() });
+            await page.waitForFunction(() => { const S = scroll.view, P = S && S.piece; return P && P.whole && P.done && S.tiles && S.tiles.length && S.tiles.every(t => t.fresh); }, null, { timeout: 40000 }).catch(() => {});
+            // (a sun stands a little to the right of the moment it is for)
+            const piece = await page.evaluate(() => { const S = scroll.view, P = S && S.piece; return P && S.lay ? { whole: !!P.whole, seconds: P.seconds, suns: S.lay.suns.map(x => (x - 0.10) / S.lay.step / SCROLL.RATE) } : null; });
+            const [download] = await Promise.all([page.waitForEvent('download', { timeout: 20000 }).catch(() => null), page.click('#scroll-save')]);
+            const jpeg = download && fs.readFileSync(await download.path());
+            if (keep && jpeg) fs.writeFileSync(path.join(FILM, 'out/stills', `check_${cfg.name}_scroll.jpg`), jpeg);
+            await page.click('#scroll-close');
+            const good = piece && piece.whole && Math.abs(piece.seconds - 20) < 0.5 && piece.suns.length === 1 && Math.abs(piece.suns[0] - 13) < 0.6 && jpeg && jpeg.readUInt16BE(0) === 0xFFD8 && jpeg.length > 40000;
+            row.push(`scroll: ${piece ? `${piece.seconds.toFixed(1)} s, sun at ${piece.suns.map(x => x.toFixed(1)).join(', ') || '-'} s` : 'none'}, saved ${jpeg ? Math.round(jpeg.length / 1024) + ' KB' : 'nothing'}${good ? '' : ' (WRONG)'}`);
+            if (!good) failed = true;
+        }
         // the Random trajectory, then autoplay, a few seconds each
         await page.evaluate(() => { applyPreset('SMOKE'); currentTrajectory = 'RANDOM'; });
         await page.waitForTimeout(3000);
