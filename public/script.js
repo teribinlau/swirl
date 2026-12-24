@@ -6218,8 +6218,12 @@ const strokeLandSource = `
     uniform sampler2D uLand;                    // see strokesStand
     uniform vec4 range;                         // as in landSource
     uniform vec4 frame;                         // width of the picture, one pixel, how large the brush is, how many of the strokes there are
-    // how high the outline of the range is in the picture, and how high what stands in front of it
+    // at x across the picture: how high the outline of the range is in it, and how high what stands in front of that; and by how much
+    // a beat heaves the range there
     vec2 landOf (vec4 h) { return 2.55 * (h.xz + h.yw / 255.0) - 0.5; }
+    #define landAt(place) landOf(texture2D(uLand, vec2(place, 0.5 * range.w)))
+    #define landLod(place) landOf(texture2DLod(uLand, vec2(place, 0.5 * range.w), 0.0))
+    #define liftLod(place) landOf(texture2DLod(uLand, vec2(place, 0.5 * range.w + 0.5), 0.0)).x
 `;
 const strokeVertexSource = strokeLandSource + `
     attribute vec3 aPosition;                   // where in it: along it (0 to 1) and to which side; how broad a stroke can be there
@@ -6237,16 +6241,16 @@ const strokeVertexSource = strokeLandSource + `
     float highAt (float u) { float at = clamp(4.0 * u + 4.0, 0.0, 7.999); int k = int(at); return mix(high[k], high[k + 1], at - float(k)); }
     void main () {
         float x0 = hill.x + aWay.x * hill.y, x1 = hill.x + aWay.z * hill.y, h0 = highAt(aWay.x), h1 = highAt(aWay.z);
-        vec2 land0 = landOf(texture2DLod(uLand, vec2(x0, range.w), 0.0)), land1 = landOf(texture2DLod(uLand, vec2(x1, range.w), 0.0));
+        vec2 land0 = landLod(x0), land1 = landLod(x1);
         // both its ends keep their place below the outline; but where that is another mountain's, it goes on as if it were not there
-        float top = max(land0.x - range.x, 1e-4), top1 = max(land1.x - range.x, 1e-4), own = top + aEnd * h1 - aInk.x * h0;
+        float lift0 = liftLod(x0), lift1 = liftLod(x1), top = max(land0.x - range.x, 1e-4), top1 = max(land1.x - range.x, 1e-4), own = top - lift0 + aEnd * h1 - aInk.x * h0 + lift1;
         vec2 from = vec2(x0 * frame.x, land0.x - aWay.y * h0), to = vec2(x1 * frame.x, range.x + min(top1, own + 0.01 * h1) - aWay.w * h1), way = to - from;
         float len = max(length(way), 1e-4), half_ = max(aBrush.x * frame.z, 0.55 * frame.y), ends = 1.7 * half_ + frame.y;
         way /= len;
         float along = mix(-ends, len + ends, aPosition.x), u = clamp(along / len, 0.0, 1.0), bend = aBrush.y * len * 4.0 * u * (1.0 - u);
         // only where this mountain is the one that shows; and where there are more than there is room for some are left out
         // (nor has land far off any strokes, and what comes nearer gets them gradually)
-        float on = (1.0 - smoothstep(0.77, 0.85, range.z)) * smoothstep(0.76, 0.88, aInk.x * h0 / top) * smoothstep(0.5, 0.75, (own + 0.02 * h1) / top1) * clamp((frame.w - aInk.w) * 10.0, 0.0, 1.0);
+        float on = (1.0 - smoothstep(0.77, 0.85, range.z)) * smoothstep(0.76, 0.88, (aInk.x * h0 + lift0) / top) * smoothstep(0.5, 0.75, (own + 0.02 * h1) / top1) * clamp((frame.w - aInk.w) * 10.0, 0.0, 1.0);
         vInk = vec4(aBrush.z, aInk.z * on, aBrush.w, clamp((hill.z - aInk.y) / 0.25, 0.0, 1.0));
         vPress = 0.62 + 0.76 * texture2DLod(uBrush, vec2(aBrush.w * 5.0, along / frame.z * 1.6 + aBrush.w), 0.0).b;
         vAt = vec4(along, aPosition.y * (half_ * aPosition.z * vPress + 1.1 * frame.y), len, half_);
@@ -6268,14 +6272,19 @@ const strokeSource = strokeLandSource + strokeShownSource + `
     void main () {
         float u = clamp(vAt.x / vAt.z, 0.0, 1.0), kind = vInk.x, seed = vInk.z, half_ = vAt.w, w = vAt.y;
         bool rubbed = kind > 2.5;
-        float body, dry;                        // (STROKE_CORNERS knows how broad they get)
+        float body, dry, a = 1.0;               // (STROKE_CORNERS knows how broad they get)
         if (rubbed) { body = pow(u, 0.30) * pow(1.0 - u, 0.50) * 1.6; dry = 0.62 + 0.20 * u; }
         else if (kind < 0.5) { body = pow(u, 0.30) * pow(1.0 - u, 0.45) * 1.65; dry = 0.10 + 0.45 * u; }               // a line
         else if (kind < 1.5) { body = pow(u, 0.42) * pow(1.0 - u, 0.80) * 2.0; dry = 0.10 + 0.62 * u; }                // hemp fibre
-        else { body = pow(u, 0.12) * pow(1.0 - u, 0.35) * 1.35; dry = 0.28 + 0.55 * u + 0.17 * w / half_; }            // an axe cut
-        float broad = half_ * body * vPress / frame.y, wide = max(broad, 0.6), a = clamp(wide - abs(w) / frame.y + 0.5, 0.0, 1.0) * broad / wide;          // (in pixels: what is finer than one is paler instead)
+        else {                                  // an axe cut: the brush is set down on its side, at a slant
+            float slant = 0.8 + 1.1 * fract(seed * 5.3);
+            body = pow(u, 0.12) * pow(1.0 - u, 0.35) * 1.35; dry = 0.28 + 0.55 * u + 0.17 * w / half_;
+            a = clamp((vAt.x - slant * (w + half_)) / (frame.y * sqrt(1.0 + slant * slant)) + 0.5, 0.0, 1.0);
+        }
+        float broad = half_ * body * vPress / frame.y, wide = max(broad, 0.6);
+        a *= clamp(wide - abs(w) / frame.y + 0.5, 0.0, 1.0) * broad / wide;         // (in pixels: what is finer than one is paler instead)
         vec2 at = gl_FragCoord.xy * frame.y;
-        if (a > 0.0) a *= shown(at, landOf(texture2D(uLand, vec2(at.x / frame.x, range.w))));
+        if (a > 0.0) a *= shown(at, landAt(at.x / frame.x));
         if (a <= 0.0) discard;
         // how the hairs of the brush part and the paper takes the ink, the drier the farther the brush has gone (all of it goes with
         // the stroke, or it would crawl through it when its mountain moves)
@@ -6292,27 +6301,27 @@ const toneVertexSource = strokeLandSource + `
     attribute vec2 aPosition;                   // where in it: across it (0 to 1), and from its outline down
     uniform vec3 hill;                          // as for its strokes
     uniform float high[9];
-    varying vec2 vAt;                           // across it; how high it is there
+    varying vec3 vAt;                           // across it; how high it is there; by how much a beat heaves it
     float highAt (float u) { float at = clamp(4.0 * u + 4.0, 0.0, 7.999); int k = int(at); return mix(high[k], high[k + 1], at - float(k)); }
     void main () {
         float u = aPosition.x * 2.0 - 1.0, x = hill.x + u * hill.y;
-        vec2 land = landOf(texture2DLod(uLand, vec2(x, range.w), 0.0));
-        vAt = vec2(aPosition.x, max(highAt(u), 1e-4));
+        vec2 land = landLod(x);
+        vAt = vec3(aPosition.x, max(highAt(u), 1e-4), liftLod(x));
         // no lower than it shows (and a little more than that, for the outlines go up and down between two of these places)
-        float y = aPosition.y == 0.0 ? land.x + 0.012 : max(land.x - aPosition.y * vAt.y, min(land.x + 0.012, max(range.x, land.y) - 0.012));
+        float y = max(land.x - aPosition.y * vAt.y, min(land.x + 0.012, max(range.x, land.y) - 0.012));
         gl_Position = vec4(x * 2.0 - 1.0, y * 2.0 - 1.0, 0.0, 1.0);
     }
 `;
 const toneSource = strokeLandSource + strokeShownSource + `
     uniform sampler2D uWash;                    // see landStrokes
     uniform vec3 hill;
-    varying vec2 vAt;
+    varying vec3 vAt;
     void main () {
-        vec2 at = gl_FragCoord.xy * frame.y, land = landOf(texture2D(uLand, vec2(at.x / frame.x, range.w)));
+        vec2 at = gl_FragCoord.xy * frame.y, land = landAt(at.x / frame.x);
         float seen = shown(at, land), down = max(land.x - at.y, 0.0) / vAt.y;
         if (seen <= 0.0) discard;
         vec4 wash = texture2D(uWash, vec2(vAt.x, down));
-        float on = (1.0 - smoothstep(0.77, 0.85, range.z)) * smoothstep(0.76, 0.88, wash.a * vAt.y / max(land.x - range.x, 1e-4)) * clamp((hill.z - 0.75 * down) / 0.35, 0.0, 1.0);
+        float on = (1.0 - smoothstep(0.77, 0.85, range.z)) * smoothstep(0.76, 0.88, (wash.a * vAt.y + vAt.z) / max(land.x - range.x, 1e-4)) * clamp((hill.z - 0.75 * down) / 0.35, 0.0, 1.0);
         gl_FragColor = vec4(0.0, wash.r * on * seen, 0.0, 0.0);
     }
 `;
@@ -6355,14 +6364,19 @@ function strokeUpload ({ strokes, wash }, { high, open }) {
     [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, open ? gl.REPEAT : gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]].forEach(([k, v]) => gl.texParameteri(gl.TEXTURE_2D, k, v));
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE_ALPHA, wash.width, wash.height, 0, gl.LUMINANCE_ALPHA, gl.UNSIGNED_BYTE, wash.bytes);
     // the wash is drawn only where there is any: in upright strips, each from where it begins to where it ends
-    const corners = [], { width: w, height: h } = wash, wide = 4;
+    // (and a little farther; and above by as much as the outline, which is round, rises over a straight line between its two sides)
+    const corners = [], { width: w, height: h } = wash, wide = 4, top = x => wash.bytes[2 * ((x + w) % w) + 1] / 255;
     for (let x = 0; x < w; x += wide) {
+        const left = (top(x - 1) + top(x)) / 2, right = (top(x + wide - 1) + top(x + wide)) / 2;
+        let round = 0;
+        for (let i = 0; i < wide; i++) round = Math.max(round, top(x + i) - left - (right - left) * (i + 0.5) / wide);
         const some = y => { for (let j = Math.max(0, y - 1); j <= Math.min(h - 1, y + 1); j++) for (let i = x - 1; i <= x + wide; i++) if (wash.bytes[2 * (j * w + (i + w) % w)] > 8) return true; return false; };
-        for (let y = 0; y < h; y++) {
+        for (let y = 0, d = -1; y < h; y++) {
             if (!some(y)) continue;
-            const a = x / w, b = (x + wide) / w, c = y / h;
+            const a = x / w, b = (x + wide) / w, c = Math.max(d, (y - 2) / h - round);
             while (y < h && some(y)) y++;
-            corners.push(a, c, b, c, a, y / h, a, y / h, b, c, b, y / h);
+            d = (y + 1) / h;
+            corners.push(a, c, b, c, a, d, a, d, b, c, b, d);
         }
     }
     const tones = strokeShape(tonePrograms.tone.program, corners, 2);
@@ -6409,30 +6423,31 @@ function strokeSheet (sheet, width, height) {
     return createFBO(width, height, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
 }
 // How high the first `count` ranges stand in the picture, from their heights as landPack packed them, for uLand: rg the outline
-// of each, ba the highest of what stands in front of it; -0.5 to 2.05 heights of the picture.
-const strokeStands = new Uint8Array(LAND.COLUMNS * LAND.RANGES * 4), strokeFront = new Float32Array(LAND.COLUMNS);
+// of each, ba the highest of what stands in front of it; -0.5 to 2.05 heights of the picture. And above these rows as many again:
+// how much of that is the beat's (lift: see landRows; nothing where there is none).
+const strokeStands = new Uint8Array(LAND.COLUMNS * LAND.RANGES * 8), strokeFront = new Float32Array(LAND.COLUMNS);
 let strokeLand = null;
-function strokesStand (bytes, count) {
+function strokesStand (bytes, count, lift) {
     const N = LAND.COLUMNS, put = (at, high) => { const x = 100 * Math.min(2, Math.max(0, high + 0.5)); strokeStands[at] = Math.floor(x); strokeStands[at + 1] = Math.round((x % 1) * 255); };
     strokeFront.fill(-0.5);
     for (let i = 0; i < count; i++) {
         const foot = landRange[i * 4], tall = landRange[i * 4 + 1] * LAND.TALLEST / 255, shows = landPlace[i * 4 + 2] >= 0.5;
         for (let k = 0, at = i * N * 4; k < N; k++, at += 4) {
             const high = foot + (bytes[at] + bytes[at + 1] / 255) * tall;
-            put(at, high); put(at + 2, strokeFront[k]);
+            put(at, high); put(at + 2, strokeFront[k]); put(at + N * LAND.RANGES * 4, lift ? lift[i * N + k] * landRange[i * 4 + 1] : 0);
             if (shows && high > strokeFront[k]) strokeFront[k] = high;
         }
     }
-    strokeLand = landTexture(strokeLand, strokeStands);
+    strokeLand = landTexture(strokeLand, strokeStands, 2 * LAND.RANGES);
 }
 // Draws the brushwork of the ranges in landRange, `count` of them; bytes: their heights, as landPack packed them. hills(i): the
 // mountains of range i, as { set, x, wide, high, calm, painted }: set as strokeSet gives it, x and wide across the picture, high in
 // heights of it, or nine of them from one end of the mountain to the other; calm: how high it stands but for the beats; painted:
-// how much of it is. brush(i): how large the brush is there.
+// how much of it is. brush(i): how large the brush is there. lift: see strokesStand.
 const strokeHigh = new Float32Array(9);
-function strokesDraw (sheet, bytes, count, hills, brush) {
+function strokesDraw (sheet, bytes, count, hills, brush, lift) {
     const aspect = sheet.width / sheet.height, pixel = 1 / sheet.height;
-    strokesStand(bytes, count);
+    strokesStand(bytes, count, lift);
     gl.bindFramebuffer(gl.FRAMEBUFFER, sheet.fbo);
     gl.viewport(0, 0, sheet.width, sheet.height);
     gl.clearColor(0, 0, 0, 0);
@@ -6507,7 +6522,7 @@ function landRaise (i, x, wide, high, { pillars = false, quick = 1.6, soft = 0.3
     const range = L.ranges[i], size = Math.min(1, 0.42 + 0.33 * L.aspect), t = i / (LAND.RANGES - 1);        // on an upright screen they are smaller
     const m = {
         x: 0.5 + (x - 0.5) / landZoom(t) + range.shift, wide: wide * size, high: high * size, unit: size * (v ? Math.sqrt(v.s) : 1), form: list[Math.floor(Math.random() * list.length)], back: Math.random() < 0.5,
-        k: Math.pow(6.2832 * quick, 2), c: 2 * soft * 6.2832 * quick, stand, sink, age: 0, y: 0, v: 0, calm: high * size,
+        k: Math.pow(6.2832 * quick, 2), c: 2 * soft * 6.2832 * quick, stand, sink, age: 0, y: 0, v: 0, calm: 0,
     };
     range.hills.push(m);
     if (range.hills.length > LAND.HILLS) range.hills.shift();
@@ -6565,7 +6580,7 @@ function landTend () {
             }
             const goal = m.high * (m.age < m.stand ? 1 : Math.exp((m.stand - m.age) / m.sink)), steps = Math.ceil(dt / 0.009), h = dt / steps;
             for (let s = 0; s < steps; s++) { m.v += (m.k * (goal - m.y) - m.c * m.v) * h; m.y += m.v * h; }
-            m.calm += (m.y - m.calm) * (1 - Math.exp(-dt / 0.5));
+            m.calm += (goal - m.calm) * (m.age < 0.15 ? 1 : 1 - Math.exp(-dt / 0.3));          // how high it stands but for the beats
             if ((m.age > m.stand && m.y < 0.01) || x + m.wide * zoom < -0.1) range.hills.splice(j, 1);
         }
     });
@@ -6597,8 +6612,9 @@ function landTend () {
 }
 
 // The heights as the picture takes them, a row for each range: r + g / 255 the height, 1 standing for LAND.TALLEST;
-// b how steeply it rises to the right; a how wet the ink is, 1 when it has just been put there.
-const landSum = new Float32Array(LAND.COLUMNS), landWet = new Float32Array(LAND.COLUMNS);
+// b how steeply it rises to the right; a how wet the ink is, 1 when it has just been put there. landLift: how much of each height
+// comes from the waves alone, for the strokes, which ride on them.
+const landSum = new Float32Array(LAND.COLUMNS), landWet = new Float32Array(LAND.COLUMNS), landLift = new Float32Array(LAND.COLUMNS * LAND.RANGES);
 // Row i from the heights in `sum` and what is wet; slant: what a step of 1 from one place to the next is as a slope.
 function landPack (bytes, i, sum, wet, slant) {
     const N = LAND.COLUMNS, reach = 9;          // (how steep it is over a stretch of it: the brush follows the flank, not every notch)
@@ -6612,6 +6628,7 @@ function landPack (bytes, i, sum, wet, slant) {
 const landWide = (L, m, zoom) => m.wide / L.aspect * zoom * (1.16 - 0.16 * Math.min(2, m.high > 0 ? m.y / m.high : 0));         // (the higher it is drawn, the slimmer)
 function landRows (L) {
     const N = LAND.COLUMNS, sum = landSum, wet = landWet, last = LAND.OUTLINE;
+    landLift.fill(0);
     L.ranges.forEach((range, i) => {
         const t = (i - L.travel) / (LAND.RANGES - 1), zoom = landZoom(t), low = 0.55 * L.aspect;
         const room = Math.min(0.97 * LAND.TALLEST, (0.93 - landFoot(t)) / landTall(t)), knee = 0.85 * room;
@@ -6637,9 +6654,9 @@ function landRows (L) {
         // the soft greater of them all, with the waves running over it
         for (let k = 0; k < N; k++) { wet[k] /= sum[k] + 1e-9; sum[k] = Math.sqrt(Math.sqrt(sum[k])); }
         for (const w of L.waves) {
-            const a = 0.16 * w.strong * Math.exp(-w.age / 0.45) * Math.exp(-0.5 * Math.pow((i - w.i) / 2, 2));
+            const a = 0.16 * w.strong * (1 - Math.exp(-w.age / 0.03)) * Math.exp(-w.age / 0.45) * Math.exp(-0.5 * Math.pow((i - w.i) / 2, 2));
             if (a < 0.003) continue;
-            for (let k = 0; k < N; k++) { const d = (Math.abs((k + 0.5) / N - w.x) * L.aspect - w.to) / 0.075; if (d > -3 && d < 3) sum[k] += a * Math.exp(-d * d); }
+            for (let k = 0; k < N; k++) { const d = (Math.abs((k + 0.5) / N - w.x) * L.aspect - w.to) / 0.075; if (d > -3 && d < 3) { const h = a * Math.exp(-d * d); sum[k] += h; landLift[i * N + k] += h; } }
         }
         landPack(L.bytes, i, sum, wet, landTall(t) * N / L.aspect);
     });
@@ -6707,7 +6724,8 @@ const landSource = `
         float wash = exp(-down / (0.34 * tall)) * (0.35 + 0.9 * broad.r) * mix(mix(0.25, 0.85, smoothstep(0.45, 0.95, t)), 0.80 - 0.30 * lit, night.x);
         // the line of the crest, swelling and thinning like a brush's
         float off = down / sqrt(1.0 + steep * steep);
-        float line = exp(-off * off / pow((0.0007 + 0.0034 * fine.r * fine.r) * (1.0 - 0.5 * t) * (1.0 - 0.35 * lit), 2.0)) * (0.55 + 0.6 * broad.r);
+        float thick = (0.0007 + 0.0034 * fine.r * fine.r) * (1.0 - 0.5 * t) * (1.0 - 0.35 * lit), wide = max(thick, 0.8 * frame.y);      // (finer than a pixel: paler)
+        float line = exp(-off * off / (wide * wide)) * thick / wide * (0.55 + 0.6 * broad.r);
         // what the brush has left on it (see strokesDraw): strokes, and washes, which are cloudy
         float tone = smoothstep(0.08, 0.95, strokes.y + 0.42 * (broad.r - 0.5) * smoothstep(0.0, 0.3, strokes.y)) * (0.55 + 0.45 * broad.b);
         float d = wash + (1.15 * strokes.x + 1.25 * tone) * (1.0 - 0.7 * t) + 0.95 * line * (1.0 - 0.6 * t);
@@ -6818,7 +6836,7 @@ function landMist (L) {
 }
 
 // LAND.COLUMNS x LAND.RANGES bytes x 4 as a texture: the one given, filled again, or a new one.
-function landTexture (texture, bytes) {
+function landTexture (texture, bytes, rows = LAND.RANGES) {
     gl.activeTexture(gl.TEXTURE0);
     if (!texture) {
         texture = gl.createTexture();
@@ -6826,7 +6844,7 @@ function landTexture (texture, bytes) {
         for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
     }
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, LAND.COLUMNS, LAND.RANGES, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, LAND.COLUMNS, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
     return texture;
 }
 
@@ -6897,7 +6915,7 @@ function landModel (L, width, height) {
             list.push({ set, x: 0.5 + (m.x - range.shift - 0.5) * zoom, wide: landWide(L, m, zoom), high: m.y * tall, calm: m.calm * tall, painted: 1.3 * Math.min(1, (m.age - m.begun) / 0.45) });
         }
         return list;
-    }, i => landZoom(landRange[i * 4 + 2]) * size);
+    }, i => landZoom(landRange[i * 4 + 2]) * size, landLift);
     return L.strokes;
 }
 

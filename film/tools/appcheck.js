@@ -129,14 +129,20 @@ function song () {
             const light = await brightness(), paper = material === 'PAPER' || (mode === 'SHANSHUI' && material === 'DEFAULT');
             const text = await page.evaluate(() => getComputedStyle(document.querySelector('.modes button.active')).color.match(/\d+/g).slice(0, 3).reduce((a, b) => a + +b, 0) / 765);
             const ok = paper ? light > 0.5 && text < 0.3 : light > 0.004 && light < 0.5 && text > 0.8;
-            // the mountains have to have brush strokes on them: how much of their sheet these cover (null: a GPU that has only washes)
-            const strokes = mode !== 'SHANSHUI' ? 1 : await page.evaluate(() => {
+            // the mountains have to have brush strokes on them: how much of their sheet these cover (null: a GPU that has only washes),
+            // as soon as there are mountains (the fake microphone draws them up; without a GPU that takes its time)
+            const strokes = mode !== 'SHANSHUI' ? 1 : await page.evaluate(async () => {
                 if (!strokesReady()) return null;
-                const { fbo, width, height } = land.strokes, px = new Uint8Array(width * height * 4);
-                gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-                gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, px);
-                let n = 0; for (let k = 0; k < px.length; k += 4) if (px[k] > 40) n++;
-                return n / (width * height);
+                let share = 0;
+                for (const until = performance.now() + 15000; share < 0.005 && performance.now() < until;) {
+                    await new Promise(requestAnimationFrame);
+                    const { fbo, width, height } = land.strokes, px = new Uint8Array(width * height * 4);
+                    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+                    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, px);
+                    let n = 0; for (let k = 0; k < px.length; k += 4) if (px[k] > 40) n++;
+                    share = n / (width * height);
+                }
+                return share;
             });
             if (!ok || !flowed || (strokes !== null && strokes < 0.005)) failed = true;
             looks.push(`${mode} ${material}+${composition} ${light.toFixed(3)}${ok ? '' : ' (WRONG)'}${flowed ? '' : ' (DID NOT FLOW IN)'}${mode !== 'SHANSHUI' ? '' : strokes === null ? ' (washes alone)' : ` strokes on ${(100 * strokes).toFixed(1)}%${strokes < 0.005 ? ' (MISSING)' : ''}`}`);
