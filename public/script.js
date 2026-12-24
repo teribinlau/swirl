@@ -6009,7 +6009,7 @@ function landTend () {
     const K = L.skein;
     K.at += K.way * (0.026 + 0.012 * P.loud) * dt;
     K.rest += dt;
-    if (K.at < -0.3 || K.at > 1.3) Object.assign(K, { way: Math.random() < 0.5 ? 1 : -1, high: 0.74 + 0.16 * Math.random(), size: 3 + Math.floor((LAND.GEESE - 2) * Math.random()) }), K.at = K.way > 0 ? -0.1 : 1.1;
+    if (K.at < -0.4 || K.at > 1.4) Object.assign(K, { way: Math.random() < 0.5 ? 1 : -1, high: 0.74 + 0.16 * Math.random(), size: 3 + Math.floor((LAND.GEESE - 2) * Math.random()) }), K.at = K.way > 0 ? -0.1 : 1.1;
     const beats = P.hat > 0 ? P.hat : K.rest > 1.4 ? 0.5 : 0;
     if (beats) K.rest = 0;
     L.geese.forEach((g, k) => {
@@ -6310,7 +6310,7 @@ function drawLand (target) {
     const lake = config.COMPOSITION === 'MIRROR', high = y => lake ? (y - LAND.SHORE) / LAND.ABOVE : y;
     L.geese.forEach((g, k) => {
         const back = Math.ceil(k / 2), side = k % 2 ? 1 : -1;
-        landGeese.set([k < K.size ? K.at - K.way * (0.036 * back + 0.005 * side) / Math.max(1, aspect) * 1.6 : -9, high(K.high + 0.015 * back * side - 0.012 * back - 0.008 * g.tip), 0.0185 - 0.0010 * back, g.tip], k * 4);
+        landGeese.set([k < K.size ? K.at - K.way * (0.036 * back + 0.005 * side) / Math.max(0.6, aspect) * 1.6 : -9, high(K.high + 0.015 * back * side - 0.012 * back - 0.008 * g.tip), 0.0185 - 0.0010 * back, g.tip], k * 4);
     });
     landPaint(target, {
         rows: L.texture, sheet, mist, thick: dyeGain() * (1 - 0.65 * L.clear), strong: config.BRIGHTNESS, night: landNight(), ink: landInk(), drift: [L.drift, 0.21 * L.drift],
