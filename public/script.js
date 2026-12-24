@@ -6310,7 +6310,7 @@ function drawLand (target) {
     const lake = config.COMPOSITION === 'MIRROR', high = y => lake ? (y - LAND.SHORE) / LAND.ABOVE : y;
     L.geese.forEach((g, k) => {
         const back = Math.ceil(k / 2), side = k % 2 ? 1 : -1;
-        landGeese.set([K.at - K.way * (0.036 * back + 0.005 * side) / Math.max(1, aspect) * 1.6, high(K.high + 0.015 * back * side - 0.012 * back - 0.008 * g.tip), k < K.size ? 0.0185 - 0.0010 * back : 0.0001, g.tip], k * 4);
+        landGeese.set([k < K.size ? K.at - K.way * (0.036 * back + 0.005 * side) / Math.max(1, aspect) * 1.6 : -9, high(K.high + 0.015 * back * side - 0.012 * back - 0.008 * g.tip), 0.0185 - 0.0010 * back, g.tip], k * 4);
     });
     landPaint(target, {
         rows: L.texture, sheet, mist, thick: dyeGain() * (1 - 0.65 * L.clear), strong: config.BRIGHTNESS, night: landNight(), ink: landInk(), drift: [L.drift, 0.21 * L.drift],
@@ -6595,7 +6595,7 @@ function scrollPaint (S, tile) {
     const minute = Math.max(1, Math.round((from + long / 2) / lay.step / SCROLL.RATE / 60)), geese = minute * 60 * SCROLL.RATE * lay.step;
     for (let k = 0; k < LAND.GEESE; k++) {
         const back = Math.ceil(k / 2), side = k % 2 ? 1 : -1, shown = k < minute + 2 && geese < lay.long;
-        landGeese.set([(geese - from - 0.034 * back - 0.005 * side) / long, 0.90 + 0.015 * back * side - 0.010 * back, shown ? 0.0165 - 0.0008 * back : 0.0001, 0.22 + 0.5 * scrollChance(minute, k)], k * 4);
+        landGeese.set([shown ? (geese - from - 0.034 * back - 0.005 * side) / long : -9, 0.90 + 0.015 * back * side - 0.010 * back, 0.0165 - 0.0008 * back, 0.22 + 0.5 * scrollChance(minute, k)], k * 4);
     }
     // (the land has one sun: where a tile has two in it, each gets the part of it that is nearer)
     const suns = lay.suns.filter(x => x > from - 0.1 && x < from + long + 0.1).sort((a, b) => a - b);
@@ -6795,6 +6795,8 @@ async function scrollSave () {
         S.file = null; button.textContent = t('Save picture');
     };
     if (S.file) { share(S.file); return; }
+    // (the web view of the Android app can neither share a picture nor download one)
+    if (/; wv\)/.test(navigator.userAgent) && !navigator.canShare) { scrollNote(t('The Android app can’t save pictures yet. In the browser it works.')); return; }
     button.disabled = true; button.textContent = t('Painting…');
     try {
         const P = S.piece, picture = await scrollPicture(P), blob = await new Promise(done => picture.toBlob(done, 'image/jpeg', 0.92));
@@ -8739,6 +8741,7 @@ const STRINGS = {
             '还没有听到声音。放一首歌，它会从左到右一点点画出来；也可以选一个音频文件，一次画完整首。',
         'This graphics card cannot paint it.': '这台设备的显卡画不了长卷。',
         'Couldn’t read that file.': '读不了这个文件。',
+        'The Android app can’t save pictures yet. In the browser it works.': '安卓 App 里还不能保存图片，用浏览器打开网站就可以。',
         'Listening…': '正在听…',
         'Reading…': '正在读…',
         'Painting…': '正在画…',

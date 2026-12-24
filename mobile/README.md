@@ -11,6 +11,7 @@ What a phone's web view can and cannot do:
 | audio file | yes | yes |
 | MIDI instrument | the web view has Web MIDI, so a USB instrument should work (not yet tried on a device) | no: WebKit has no Web MIDI |
 | browser tab / system audio | no | no |
+| saving a Handscroll as a picture | no: the web view can neither download nor share it (the page says so) | through the share sheet (not yet tried on a device) |
 
 The page turns off what is not there by itself (the button says why), as it does in a browser that lacks it.
 
