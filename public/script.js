@@ -63,6 +63,7 @@ let config = {
     COMPOSITION: 'PLAIN',     // how the picture is laid out: 'PLAIN' | 'MIRROR' | 'PUSH' (see COMPOSITION)
     COMPOSITION_SPEED: 1,     // how fast the mirrors turn / how fast the picture comes nearer
     MIRRORS: 6,               // MIRROR: how many times the picture repeats round the middle (each time with its mirror image)
+    WASH: true,               // whether a new scene flows in over the old one, and lands on the beat (see WASH)
 }
 
 function pointerPrototype () {
@@ -1765,6 +1766,7 @@ const liquids = [];
 // The mountains (see LANDSCAPE): made when their mode is first played.
 let land = null;
 let pageLight = false;      // whether the page is dressed for a light picture (see tendPage)
+let washing = null;         // the old picture, while the new one is washing it off (see WASH)
 
 updateKeywords();
 initFramebuffers();
@@ -1789,6 +1791,7 @@ function update () {
         step(dt);
     lastStepDt = config.PAUSED ? 0 : frameTime;
     render(null);
+    if (washing) drawWash();
     requestAnimationFrame(update);
 }
 
@@ -1989,6 +1992,17 @@ function programsReady (P, vertexSource, kinds) {
     return P.state === 'ready';
 }
 
+// The vertex shader of those that fill the picture from edge to edge.
+const screenVertexSource = `
+    precision highp float;
+    attribute vec2 aPosition;
+    varying vec2 vUv;
+    void main () {
+        vUv = aPosition * 0.5 + 0.5;
+        gl_Position = vec4(aPosition, 0.0, 1.0);
+    }
+`;
+
 // An off-screen target the size of the canvas: the one given, or a new one if it does not fit (any more).
 // deep: half floats, for light brighter than the screen.
 function canvasTarget (target, deep = false) {
@@ -2071,7 +2085,7 @@ function drawSheet (target, wide, from = 0) {
 
 // What is written over the picture has to be dark on a light one (see body.on-paper in index.html).
 function tendPage () {
-    const light = lightShows();
+    const light = washing && washing.front < washing.tabs ? washing.light : lightShows();
     if (light === pageLight) return;
     pageLight = light;
     document.body.classList.toggle('on-paper', light);
@@ -4138,13 +4152,21 @@ function loadGlassPreset (name) {
 
 function applyFilter () {
     shaderFilter = SHADER_FILTERS[filterState.name] || null;   // picked up by render()
+    showGlass(filterState);
+    document.querySelectorAll('.filters button').forEach(b => {
+        b.classList.toggle('active', b.dataset.filter === filterState.name);
+    });
+}
 
+// The filter the browser lays over the canvas, if F (see filterState) is one of those. much: how strongly, while one gives way
+// to another (see WASH).
+function showGlass (F, much = 1) {
     const el = document.getElementById('filter-overlay');
     if (!el) return;
-    el.setAttribute('data-filter', filterState.name);
-    el.style.setProperty('--filter-strength', filterState.intensity);
+    el.setAttribute('data-filter', F.name);
+    el.style.setProperty('--filter-strength', F.intensity * much);
 
-    const def = SVG_FILTERS[filterState.name];
+    const def = SVG_FILTERS[F.name];
     if (def) {
         canvas.style.filter = `url(#${def.id})`;
         const turb = document.getElementById(def.turbId);
@@ -4152,25 +4174,21 @@ function applyFilter () {
         const blur = document.getElementById(def.blurId);
         if (turb) {
             turb.setAttribute('type', def.type);
-            turb.setAttribute('baseFrequency', `${filterState.freqX} ${filterState.freqY}`);
-            turb.setAttribute('numOctaves', String(Math.max(1, filterState.octaves | 0)));
-            turb.setAttribute('seed', String(filterState.seed | 0));
+            turb.setAttribute('baseFrequency', `${F.freqX} ${F.freqY}`);
+            turb.setAttribute('numOctaves', String(Math.max(1, F.octaves | 0)));
+            turb.setAttribute('seed', String(F.seed | 0));
         }
         if (disp) {
             // Nonlinear intensity response: unchanged at 50, gentler below,
             // and considerably more dramatic toward 100 — the old linear
             // curve topped out at a tame 2× displacement.
-            const k = Math.pow(filterState.intensity / 50, 1.35);
+            const k = Math.pow(F.intensity * much / 50, 1.35);
             disp.setAttribute('scale', String(def.baseScale * k));
         }
-        if (blur) blur.setAttribute('stdDeviation', String(filterState.blur));
+        if (blur) blur.setAttribute('stdDeviation', String(F.blur * much));
     } else {
         canvas.style.filter = '';
     }
-
-    document.querySelectorAll('.filters button').forEach(b => {
-        b.classList.toggle('active', b.dataset.filter === filterState.name);
-    });
 }
 
 // Reflect config.MATERIAL in the material tab bar. The shader side needs no
@@ -6048,16 +6066,6 @@ function landRows (L) {
 
 // ---- how it is painted
 
-const landVertexSource = `
-    precision highp float;
-    attribute vec2 aPosition;
-    varying vec2 vUv;
-    void main () {
-        vUv = aPosition * 0.5 + 0.5;
-        gl_Position = vec4(aPosition, 0.0, 1.0);
-    }
-`;
-
 // What the brush leaves, once for all in a texture that repeats. r: clouds, for washes; g: streaks that run down (the second
 // coordinate), for the strokes that model the rock; b: clefts, for its ridges; a: grain.
 const landBrushSource = `
@@ -6197,7 +6205,7 @@ const landSource = `
 `;
 
 const landPrograms = { state: 'none' };
-function landReady () { return programsReady(landPrograms, landVertexSource, { brush: landBrushSource, land: landSource }); }
+function landReady () { return programsReady(landPrograms, screenVertexSource, { brush: landBrushSource, land: landSource }); }
 // Whether the picture is the landscape; and whether it is night there (see `night` in landSource).
 function landShows () { return !!land && land.on && landReady(); }
 function landNight () { return [SURFACES[config.MATERIAL] ? 1 : 0, config.MATERIAL === 'OIL' ? 1 : 0, config.MATERIAL_TINT]; }
@@ -7781,9 +7789,285 @@ const RIGS = {
 };
 
 // ============================================================
+// BAR CLOCK — which beat of the bar it is, for what should fall on its first (see WASH, AUTOPLAY).
+//
+// A BeatClock, and for each of four beats in a row what speaks for it being the first: a snare falls on the
+// second and the fourth, a kick more often on the first than on any other; the chord changes with the bar; and
+// after a break the drums come back on the first (Rhythm's drop), which is the surest sign there is. A good
+// guess, not more: music in three has no first beat here, and where nothing tells the beats apart it is one
+// of them, always the same.
+// ============================================================
+class BarClock {
+    constructor () {
+        this.clock = new BeatClock();
+        this.signs = new Float32Array(4);       // what speaks for each
+        this.one = 0;                           // which of the four it is
+        this.beat = 0;                          // the clock's, when it was last heard: at another pace all of this begins again
+        this.quiet = 1e9;
+        this.kick = -1e9;                       // when the last one fell
+        this.last = null;                       // the beat being played
+        this.sound = [0, 1, 2].map(() => new Float32Array(72)); this.frames = 0;    // its spectrum so far, and those of the two before it
+        this.change = 0.1;                      // how much one usually differs from the one before the last
+    }
+
+    // Whether there is a beat to go by.
+    get steady () { return this.clock.sure >= 4 && this.quiet < 4 * this.clock.beat; }
+
+    // t: seconds. R: the rhythm it follows. bytes, binHz: its spectrum (see Rhythm).
+    hear (t, dt, R, bytes, binHz) {
+        const C = this.clock, signs = this.signs;
+        C.hear(t, dt, R);
+        this.quiet = R.quiet;
+        if (!this.beat || Math.abs(C.beat / this.beat - 1) > 0.05) { this.beat = C.beat; signs.fill(0); }
+        this.beat += (C.beat - this.beat) * Math.min(1, dt / 2);
+        const at = C.at + C.owed, n = Math.round(at), place = k => ((k % 4) + 4) % 4, fade = Math.exp(-dt / (48 * C.beat));
+        for (let k = 0; k < 4; k++) signs[k] *= fade;
+
+        // the hits that are on a beat
+        if (Math.abs(at - n) < 0.17) {
+            const kick = Math.pow(Math.min(1.3, R.low.hit), 2), snare = Math.pow(Math.min(1.3, R.snare), 2);
+            signs[place(n)] += 0.5 * kick - 0.5 * snare;
+            signs[place(n + 2)] -= 0.25 * kick + 0.5 * snare;
+            signs[place(n + 1)] += 0.5 * snare - 0.125 * kick; signs[place(n - 1)] += 0.5 * snare - 0.125 * kick;
+            if (R.drop && t - this.kick > 2.5 * C.beat) signs[place(n)] += 5;
+        }
+        if (R.low.hit > 0.3) this.kick = t;
+        // The chord: a beat sounds unlike the last but one (which had the same drums) where a bar has begun between them, so on its first and its second.
+        const beat = Math.floor(at);
+        if (beat !== this.last) {
+            if (this.frames > 3 && beat === this.last + 1 && this.quiet < 8 * C.beat) {
+                const [now, , before] = this.sound, mean = v => v.reduce((a, b) => a + b, 0) / v.length, a = mean(now), b = mean(before);
+                let ab = 0, aa = 0, bb = 0;
+                for (let k = 0; k < now.length; k++) { ab += (now[k] - a) * (before[k] - b); aa += (now[k] - a) ** 2; bb += (before[k] - b) ** 2; }
+                if (aa > 0 && bb > 0) {
+                    const differs = 1 - ab / Math.sqrt(aa * bb), much = Math.min(2.5, differs / this.change), ended = this.last;
+                    this.change += (Math.max(0.01, differs) - this.change) * 0.12;
+                    signs[place(ended)] += 0.6 * much; signs[place(ended - 1)] += 0.6 * much; signs[place(ended - 2)] -= 0.6 * much; signs[place(ended - 3)] -= 0.6 * much;
+                }
+            }
+            this.last = beat; this.frames = 0;
+            this.sound.unshift(this.sound.pop().fill(0));
+        }
+        if (bytes && at - beat > 0.12) {
+            const from = Math.round(80 / binHz), now = this.sound[0];
+            for (let k = 0; k < now.length; k++) now[k] += bytes[from + k];
+            this.frames++;
+        }
+
+        let best = this.one;
+        for (let k = 0; k < 4; k++) if (signs[k] > signs[best] + (best === this.one ? 4 : 0)) best = k;
+        this.one = best;
+    }
+
+    // Seconds until the next beat that is at least `least` seconds away; every: 4 for a first one of a bar, 2 for a first or a third, 1 for any.
+    until (least, every = 1) {
+        const C = this.clock, at = C.at + C.owed, first = this.one % every;
+        return (first + every * Math.ceil((at + least / C.beat - first) / every) - at) * C.beat;
+    }
+}
+
+// ============================================================
+// WASH — how one scene gives way to the next.
+//
+// Whoever changes the mode, the filter, the material or the composition says so through changeScene(). The
+// picture is kept as it is at that moment, the change is made behind it, and then the new picture washes the
+// old one off: it comes from the button that was pressed, or in from an edge, or, when the drums come back,
+// out of the middle. Its front runs ahead in tongues, pushes the old picture before it, and drags out in
+// streaks what it has run over; and the new mode's colours come in with it.
+//
+// It sets out at once, however far away the beat is, and arrives with it: slowly at first, and the last of the old picture is gone
+// as the beat falls. That is the first beat of a bar if there is one near enough (see BarClock).
+//
+// Lengths are in heights of the picture, from its lower left corner.
+// ============================================================
+const WASH = {
+    LEAST: 0.45, MOST: 1.4,     // seconds it may take, for a hand that waits
+    FREE: 0.8,                  // and what it takes without a beat
+    BEATS: 2,                   // how many beats before it lands autoplay lets one go
+    BURST: 0.42,                // seconds, out of the middle
+    TRAIL: 0.62,                // how far behind its front it drags what it has run over
+    TONGUES: 0.40,              // how far ahead of the rest of it the front runs, at most
+    PATIENCE: 4,                // seconds a scene has to get its shaders ready
+};
+const washSource = `
+    precision highp float;
+    precision highp sampler2D;
+
+    varying vec2 vUv;
+    uniform sampler2D uPicture;     // the old one
+    uniform float aspectRatio;
+    uniform vec4 front;             // where it comes from; how far it has got from there; and where it was when it began
+    uniform vec4 water;             // which wash this is (any number); the length its lanes are counted on; how much is left of what it drags; 1: the old picture is on paper
+
+    float chance (vec2 p) { p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
+    float noise (vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(chance(i), chance(i + vec2(1.0, 0.0)), f.x), mix(chance(i + vec2(0.0, 1.0)), chance(i + 1.0), f.x), f.y);
+    }
+
+    void main () {
+        vec2 here = vec2(vUv.x * aspectRatio, vUv.y);
+        // it never runs quite straight, and winds as it goes
+        vec2 away = here + 0.045 * vec2(sin(here.y * 5.3 + water.x), cos(here.x * 4.7 + water.x)) - front.xy;
+        float r = length(away), come = front.z - front.w, wind = 0.30 * sin(2.3 * r + water.x) + 0.14 * sin(5.9 * r - 1.7 * water.x);
+        vec2 along = away / max(r, 0.0001), across = vec2(-along.y, along.x), lane = (along * cos(wind) + across * sin(wind)) * water.y + water.x;
+        // it runs in tongues, round at the tip, some a good way ahead of the others
+        float broad = abs(2.0 * noise(lane * 1.3 + 0.25 * come) - 1.0), narrow = abs(2.0 * noise(lane * 4.1 + 7.0 - 0.6 * come) - 1.0);
+        float hair = mix(0.5, noise(lane * 40.0 + 3.0), smoothstep(0.15, 0.9, r));
+        float x = r - front.z - ${WASH.TONGUES.toFixed(3)} * smoothstep(0.0, 1.0, come) * (1.0 * (broad - 0.4) + 0.3 * (narrow - 0.4));
+
+        // ahead of it the old picture is pushed along and swirls a little; behind, it is drawn out
+        float push = 0.30 * (0.5 + 1.0 * narrow) * smoothstep(0.0, 0.35, come) * exp(-max(x, 0.0) / 0.22), behind = max(-x, 0.0);
+        vec2 from = here - along * (push - 0.86 * behind) + across * 0.05 * (noise(here * 5.0 + water.x) - 0.5) * exp(-abs(x) / 0.16);
+        vec3 old = texture2D(uPicture, vec2(from.x / aspectRatio, from.y)).rgb;
+
+        // the colour gathers along the edge of the water
+        float rim = exp(-pow((x - 0.006) / 0.010, 2.0)) + 0.35 * exp(-pow((x - 0.05) / 0.04, 2.0));
+        old *= mix(1.0 + 0.9 * rim, 1.0 - 0.42 * rim, water.w);
+
+        float trail = min(${WASH.TRAIL.toFixed(3)}, 0.7 * come) * (0.10 + 1.5 * (1.0 - narrow) * hair), left = 1.0 - smoothstep(0.0, trail, behind);
+        float there = x > 0.0 ? 1.0 : water.z * left * left * (0.35 + 0.65 * smoothstep(0.25, 0.75, hair));
+        gl_FragColor = vec4(old * there, there);
+    }
+`;
+
+const washPrograms = { state: 'none' };
+function washReady () { return programsReady(washPrograms, screenVertexSource, { wash: washSource }); }
+// next: what is to be changed (see changeScene). bars: where the beats are. (The wash that is on: `washing`, further up.)
+const wash = { next: null, bars: new BarClock(), born: performance.now() };
+
+// Changes the scene: `change` does it, before the next frame is drawn. from: the button that was pressed, or 'MIDDLE', 'LEFT',
+// 'RIGHT', 'TOP' or 'BOTTOM', or nothing: then one of the edges. seconds: how long it is to take, if that is known.
+function changeScene (change, from = null, seconds = 0) {
+    wash.next = { changes: [...(wash.next ? wash.next.changes : []), change], from, seconds };
+}
+
+// How long it takes if someone is waiting for it: to the first beat of a bar if that is near enough, or else to the third, or to any.
+function washLanding () {
+    if (wash.bars.steady) for (const every of [4, 2, 1]) { const left = wash.bars.until(WASH.LEAST, every); if (left <= WASH.MOST) return left; }
+    return WASH.FREE;
+}
+// Whether what is on now has the shaders it needs.
+function sceneReady () { return currentTrajectory !== 'SHANSHUI' || landReady() || landPrograms.state === 'failed'; }
+
+function washBegin ({ changes, from, seconds }) {
+    const look = () => [currentTrajectory, currentPresetName, config.MATERIAL, config.COMPOSITION, filterState.name].join();
+    const before = look(), mode = currentTrajectory, light = pageLight, glass = { ...filterState };
+    let picture = null;
+    if (config.WASH && washReady()) {
+        // what is on the screen, with an earlier wash if one is still on
+        render(null);
+        if (washing) drawWash();
+        picture = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, picture);
+        for (const [name, value] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, name, value);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, 0);
+    }
+    for (const change of changes) change();
+    if (!picture) return;
+    if (look() === before) { gl.deleteTexture(picture); return; }        // (it was on already)
+    if (washing) gl.deleteTexture(washing.picture);
+
+    // where it comes from: a point, and how far from that it begins
+    const wide = canvas.width / canvas.height, edges = { LEFT: [-1.1, 0.5], RIGHT: [wide + 1.1, 0.5], TOP: [wide / 2, 2.1], BOTTOM: [wide / 2, -1.1], MIDDLE: [wide / 2, 0.5] };
+    let [x, y] = edges[from] || edges[pickOne(wide > 1 ? ['LEFT', 'RIGHT', 'LEFT', 'RIGHT', 'TOP', 'BOTTOM'] : ['TOP', 'BOTTOM', 'TOP', 'BOTTOM', 'LEFT', 'RIGHT'])], start = from === 'MIDDLE' ? 0 : 1.1;
+    if (from && from.getBoundingClientRect) {
+        const b = from.getBoundingClientRect(), c = canvas.getBoundingClientRect();
+        x = Math.min(wide, Math.max(0, (b.left + b.width / 2 - c.left) / c.height)); y = Math.min(1, Math.max(0, 1 - (b.top + b.height / 2 - c.top) / c.height)); start = 0;
+    }
+    const corners = [[0, 0], [wide, 0], [0, 1], [wide, 1]], far = (px, py) => Math.hypot(px - x, py - y), middle = Math.atan2(0.5 - y, wide / 2 - x);
+    const turns = corners.map(([px, py]) => { const d = Math.atan2(py - y, px - x) - middle; return Math.atan2(Math.sin(d), Math.cos(d)); });
+    washing = {
+        picture, light, glass, x, y, start, front: start, come: 0, left: 1, seed: 1 + 60 * Math.random(),
+        reach: Math.max(...corners.map(([px, py]) => far(px, py))) - start + 0.55 * WASH.TONGUES,
+        tabs: far(0.76 * wide, 0.92),       // (their middle: what is written there has to be dark on a light picture)
+        span: from === 'MIDDLE' ? [-Math.PI, Math.PI] : [middle + Math.min(...turns), middle + Math.max(...turns)],
+        streams: Array.from({ length: 11 }, () => ({ much: Math.pow(Math.random(), 1.5), at: 0.8 * (Math.random() - 0.5), bend: 6.28 * Math.random() })), burst: from === 'MIDDLE', seconds, long: 0, age: 0, last: performance.now(), waits: performance.now(),
+    };
+    // nothing of the old mode's dye under the new picture
+    if (currentTrajectory !== mode) for (const { fbo } of [dye.read, dye.write]) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+}
+
+// Once a frame, before the music draws.
+function washTend () {
+    const audio = window.__audio, R = audio && audio.ready && audio.mainRhythm, now = performance.now();
+    if (R) wash.bars.hear(now / 1000, R.dt, R, audio.beatData, audio.binToHz);
+    // the shaders it needs, early; and in a while those of the landscape, where that costs no frame (see programsReady)
+    washReady();
+    if (landPrograms.state !== 'ready' && now - wash.born > 6000 && gl.getExtension('KHR_parallel_shader_compile')) landReady();
+    if (wash.next) { const next = wash.next; wash.next = null; washBegin(next); }
+
+    const W = washing;
+    if (!W) return;
+    const dt = (now - W.last) / 1000;
+    W.last = now;
+    if (W.waits) {
+        if (!sceneReady() && now - W.waits < 1000 * WASH.PATIENCE) return;
+        W.waits = 0; W.long = W.seconds || (W.burst ? WASH.BURST : washLanding());
+    } else W.age += dt;
+    if (R && R.drop && !W.burst) W.long = Math.min(W.long, W.age + 0.08);       // the drums are back: here already
+    const u = W.come = Math.min(1, W.age / W.long), was = W.front;
+    W.front = W.start + W.reach * (W.burst ? 1 - Math.pow(1 - u, 1.7) : 0.52 * u + 0.48 * Math.pow(u, 2.2));
+    W.left = 1 - stepUp(0.72, 1, u);
+    if (u < 1) washPaint(W, was, Math.min(0.05, dt));
+    // the filters the browser puts over the whole canvas: the old one goes, and then the new one comes
+    if (W.glass.name !== filterState.name) {
+        const lies = F => F.name !== 'NONE' && !SHADER_FILTERS[F.name], turn = !lies(filterState) ? 1 : lies(W.glass) ? 0.5 : 0;
+        if (u < turn) showGlass(W.glass, 1 - u / turn); else showGlass(filterState, turn < 1 ? (u - turn) / (1 - turn) : 1);
+    }
+    if (u < 1) return;
+    gl.deleteTexture(W.picture);
+    washing = null;
+}
+
+// The new mode's colours come in with it: streams of dye close behind its front, some stronger than others, and a push the way it
+// runs. was: where the front was a frame ago.
+function washPaint (W, was, dt) {
+    const wide = canvas.width / canvas.height, n = W.streams.length, step = dt * 60, push = 0.05 * AUDIO.SPLAT_FORCE * step * (1 - W.come);
+    // (what fades slowly has to come in thinner)
+    const much = 0.5 * Math.min(1, config.DENSITY_DISSIPATION / 3), size = 0.10, apart = (W.span[1] - W.span[0]) / n;
+    W.streams.forEach((stream, k) => {
+        const at = (k + 0.5 + stream.at) / n, runs = Math.max(1, Math.ceil((W.front - was) / 0.03));
+        for (let i = 0; i < runs; i++) {
+            const r = was + (W.front - was) * (i + 1) / runs - 0.07, angle = W.span[0] + (W.span[1] - W.span[0]) * at + 0.10 * Math.sin(5 * r + stream.bend) + 0.05 * Math.sin(13 * r + 2 * stream.bend);
+            const dx = Math.cos(angle), dy = Math.sin(angle), x = (W.x + dx * r) / wide, y = W.y + dy * r;
+            if (r < 0.01 || x < -0.03 || x > 1.03 || y < -0.03 || y > 1.03) continue;
+            // (where they are close together, near where they come from, there is less in each)
+            dotDye(x, y, rigColor(much * stream.much * Math.pow(Math.min(1, r * apart / 0.10), 1.5) * (W.front - was) / runs / 0.05, at), size * (0.4 + 1.3 * stream.much));
+            if (i === 0 && k % 2) splatPush(x, y, dx * push, dy * push, 1);
+        }
+    });
+    flushStamps();
+}
+
+// Over the new picture: what is still there of the old one.
+function drawWash () {
+    const W = washing, { program, uniforms } = washPrograms.wash;
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(program);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, W.picture);
+    gl.uniform1i(uniforms.uPicture, 0);
+    gl.uniform1f(uniforms.aspectRatio, gl.drawingBufferWidth / gl.drawingBufferHeight);
+    gl.uniform4f(uniforms.front, W.x, W.y, W.front, W.start);
+    gl.uniform4f(uniforms.water, W.seed, W.start + 0.6 * W.reach, W.left, W.light ? 1 : 0);
+    blit(null);
+    gl.disable(gl.BLEND);
+}
+
+// ============================================================
 // AUTOPLAY — a VJ that never tires. It changes the whole scene — mode,
-// filter, material, composition — on the beat: every four bars (on the sixteenth
-// kick), at once on a drop, and on a timer when there is no beat to follow. Picking
+// filter, material, composition — every four bars, so that the new one has come in
+// as the first beat of a bar falls (see WASH; without that, on the sixteenth kick), at
+// once on a drop, and on a timer when there is no beat to follow. Picking
 // any of them by hand takes the controls back. It leaves the paper alone, and shows the
 // mountains only by night: a sheet lighting up in a dark room is something to choose, not
 // to be surprised by.
@@ -7823,11 +8107,16 @@ function autoplayTick () {
     AUTOPLAY.last = now;
     const a = window.__audio, R = a && a.ready && a.mainRhythm, kick = !!R && solidKick(AUTOPLAY, R);
     if (kick) AUTOPLAY.kicks++;
-    if ((kick && AUTOPLAY.kicks % 16 === 0 && AUTOPLAY.since >= 6) || (R && R.drop && AUTOPLAY.since >= 3) || AUTOPLAY.since >= 16) {
-        autoplayScene();
-        rigRetrigger = kick;
-        AUTOPLAY.since = 0; AUTOPLAY.kicks = 0;
+    const { bars } = wash, beat = bars.clock.beat, drop = R && R.drop && AUTOPLAY.since >= 3;
+    let due = (kick && AUTOPLAY.kicks % 16 === 0 && AUTOPLAY.since >= 6) || AUTOPLAY.since >= 16, left = 0;
+    if (config.WASH && bars.steady) {
+        // it sets out a little before the first beat of a bar, the fourth since the last one landed
+        left = bars.until(0.6 * WASH.BEATS * beat, 4);
+        due = left <= WASH.BEATS * beat && AUTOPLAY.since + left > Math.max(6, 15.5 * beat);
     }
+    if (!due && !drop) return;
+    changeScene(() => { autoplayScene(); rigRetrigger = kick; }, drop ? 'MIDDLE' : null, drop ? 0 : left);
+    AUTOPLAY.since = 0; AUTOPLAY.kicks = 0;
 }
 
 // Surround on or off (see SURROUND): the switch beside autoplay, the panel's toggle, and the Sources
@@ -7844,7 +8133,7 @@ function setAutoplay (on) {
     AUTOPLAY.on = on; AUTOPLAY.since = 0; AUTOPLAY.kicks = 0; AUTOPLAY.last = performance.now();
     const b = document.getElementById('autoplay-toggle');
     if (b) b.classList.toggle('active', on);
-    if (on && !was) autoplayScene();            // a new scene straight away, so the switch shows
+    if (on && !was) changeScene(() => autoplayScene(), b);            // a new scene straight away, so the switch shows
 }
 
 // ============================================================
@@ -8348,6 +8637,9 @@ const STRINGS = {
         'PUSH': '向前推进',
         'Mirrors': '镜面数',
         'Composition speed': '构图速度',
+        'Flowing changes': '流动换场',
+        'A new mode, filter, material or composition flows in over the old picture and washes it off, and has done so as a beat falls, on the first one of a bar if that is near enough. Off = it changes at once.':
+            '换模式、滤镜、材质或构图时，新画面流进来把旧画面冲走，正好在一拍落下时流完；小节第一拍离得够近时，就落在第一拍。关掉就立刻切换。',
 
         'Mode': '模式',
         'Base hue': '基础色相',
@@ -8650,7 +8942,7 @@ const PANEL_SCHEMA = [
               options: MATERIALS,
               tip: 'How the dye is turned into a picture. DEFAULT = glowing pigment (uses Shading, Bloom and Sunrays). CHROME = liquid metal: density becomes a surface that mirrors a studio environment. OIL = oil slick: iridescent interference colors follow the film thickness. CHROME and OIL ignore Shading, Bloom and Sunrays. PAPER = ink on xuan paper: the more dye, the more ink; Brightness sets how heavy it is. All of them combine with any filter and composition. SHANSHUI is on paper anyway; CHROME and OIL make it night there: mountains of silver, or of an oil film, under the moon.',
               get: materialName,
-              set: v => { config.MATERIAL = v; applyMaterial(); } },
+              set: v => changeScene(() => { config.MATERIAL = v; applyMaterial(); }, 'LEFT') },
             { type: 'range', label: 'Relief', min: 0, max: 12, step: 0.1,
               tip: 'CHROME / OIL only. How strongly density differences tilt the surface. 0 = flat mirror, higher = deeper ripples and sharper highlights.',
               get: () => config.MATERIAL_RELIEF, set: v => config.MATERIAL_RELIEF = +v },
@@ -8666,13 +8958,16 @@ const PANEL_SCHEMA = [
               options: COMPOSITIONS,
               tip: 'How the picture is laid out. PLAIN = as the mode draws it. MIRROR = seen through a kaleidoscope that turns slowly. PUSH = you fly into it: the whole picture keeps growing towards you, faster on every kick. Works with every mode, material and filter. In SHANSHUI, MIRROR is a lake in front of the mountains, and PUSH walks into them.',
               get: compositionName,
-              set: v => { config.COMPOSITION = v; applyComposition(); } },
+              set: v => changeScene(() => { config.COMPOSITION = v; applyComposition(); }, 'LEFT') },
             { type: 'range', label: 'Mirrors', min: 2, max: 12, step: 1,
               tip: 'MIRROR only. How many times the picture repeats round the middle, each time with its mirror image.',
               get: () => config.MIRRORS, set: v => config.MIRRORS = +v },
             { type: 'range', label: 'Composition speed', min: 0, max: 3, step: 0.05,
               tip: 'How fast the mirrors turn, or how fast the picture comes towards you. 0 = the mirrors stand still / nothing moves.',
               get: () => config.COMPOSITION_SPEED, set: v => config.COMPOSITION_SPEED = +v },
+            { type: 'toggle', label: 'Flowing changes',
+              tip: 'A new mode, filter, material or composition flows in over the old picture and washes it off, and has done so as a beat falls, on the first one of a bar if that is near enough. Off = it changes at once.',
+              get: () => config.WASH, set: v => { config.WASH = v; } },
         ],
     },
     {
@@ -8697,12 +8992,12 @@ const PANEL_SCHEMA = [
               options: ['NONE', 'FROST', 'DREAM', 'GRAIN', 'VIGNETTE', 'HALFTONE', 'ASCII', 'DITHER', 'REEDED', 'RIPPLE', 'PEBBLED', 'DIAMOND', 'MOLTEN'],
               tip: 'Post-processing over the fluid. CSS layer: FROST/DREAM (blur), GRAIN (film grain), VIGNETTE (dark corners). Shader: HALFTONE (print dots sized by brightness), ASCII (character grid), DITHER (1-bit pixels), REEDED (fluted glass). SVG glass displacement: RIPPLE (water), PEBBLED (small cobbles), DIAMOND (lattice/patterned), MOLTEN (large organic).',
               get: () => filterState.name,
-              set: v => {
+              set: v => changeScene(() => {
                   filterState.name = v;
                   if (isGlassFilter(v)) loadGlassPreset(v);
                   applyFilter();
                   refreshPanel();
-              } },
+              }, 'LEFT') },
             { type: 'range', label: 'Filter intensity', min: 0, max: 100, step: 1,
               tip: 'Strength of the active filter. FROST/DREAM: blur radius. GRAIN: opacity. VIGNETTE: darkness. HALFTONE: dot size. ASCII: how much image color is kept (all of it from 50 up, 0 = two-tone). DITHER: how much image color is kept (0 = two-tone). REEDED: refraction. Other glass modes: pixel-displacement scale (the main "depth" knob). Has no effect when filter is NONE.',
               get: () => filterState.intensity, set: v => { filterState.intensity = +v; applyFilter(); } },
@@ -8737,7 +9032,7 @@ const PANEL_SCHEMA = [
             { type: 'select', label: 'Trajectory',
               options: ['RANDOM', 'MIX', 'ANCHORS', 'LISSAJOUS', 'ORBIT', 'SINE_WAVE', 'SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE', 'BOUNCE', 'SHANSHUI'],
               tip: 'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = drops falling into a pond on the beat, their rings spreading and crossing. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare. BOUNCE = drops that leap out of a ring of liquid, each at its own pace and for its own notes. SHANSHUI = mountains in ink on paper: a near one rises on every kick, steep pillars on the snare, and the notes are the summits on the skyline.',
-              get: () => currentTrajectory, set: v => currentTrajectory = v },
+              get: () => currentTrajectory, set: v => changeScene(() => { currentTrajectory = v; }, 'LEFT') },
             { type: 'toggle', label: 'Surround',
               tip: 'Lays the picture out the way the sound is: the main picture in the middle, full size, and a smaller one at each side of it, mirror images of each other (on an upright screen: at the top and the bottom). The middle of the mix stays in the middle; what is more on the left or the right is drawn at that side; what is wide is drawn at both. When the whole sound moves to one side the main picture moves with it, and with nothing in the middle (a player on each side) the two sides share the screen. Surround spread plays the middle on the sides too, so a mono source fills the stage. Each source can be placed by hand with its Pan, in Sources.',
               get: () => AUDIO.SURROUND, set: v => setSurround(v) },
@@ -9762,7 +10057,7 @@ window.addEventListener('DOMContentLoaded', () => {
     };
 
     document.querySelectorAll('.modes button').forEach(btn => {
-        btn.addEventListener('click', () => { setAutoplay(false); applyPreset(btn.dataset.mode); });
+        btn.addEventListener('click', () => { setAutoplay(false); changeScene(() => applyPreset(btn.dataset.mode), btn); });
     });
 
     // Autoplay: the scene changes by itself, on the beat (see AUTOPLAY)
@@ -9775,11 +10070,13 @@ window.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('.filters button').forEach(btn => {
         btn.addEventListener('click', () => {
             setAutoplay(false);
-            const name = btn.dataset.filter;
-            filterState.name = name;
-            if (isGlassFilter(name)) loadGlassPreset(name);
-            applyFilter();
-            refreshPanel();
+            changeScene(() => {
+                const name = btn.dataset.filter;
+                filterState.name = name;
+                if (isGlassFilter(name)) loadGlassPreset(name);
+                applyFilter();
+                refreshPanel();
+            }, btn);
         });
     });
     applyFilter();
@@ -9788,9 +10085,7 @@ window.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('.materials button').forEach(btn => {
         btn.addEventListener('click', () => {
             setAutoplay(false);
-            config.MATERIAL = btn.dataset.material;
-            applyMaterial();
-            refreshPanel();
+            changeScene(() => { config.MATERIAL = btn.dataset.material; applyMaterial(); refreshPanel(); }, btn);
         });
     });
     applyMaterial();
@@ -9799,9 +10094,7 @@ window.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('.compositions button').forEach(btn => {
         btn.addEventListener('click', () => {
             setAutoplay(false);
-            config.COMPOSITION = btn.dataset.composition;
-            applyComposition();
-            refreshPanel();
+            changeScene(() => { config.COMPOSITION = btn.dataset.composition; applyComposition(); refreshPanel(); }, btn);
         });
     });
     applyComposition();
@@ -9861,5 +10154,6 @@ applyInputs = function () {
     if (window.__audio && window.__audio.ready) scrollHear(window.__audio);
     scrollTend();
     autoplayTick();
+    washTend();
     __origApplyInputs();
 };

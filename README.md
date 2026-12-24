@@ -28,9 +28,14 @@ music and the fluid responds in colour, intensity and rhythm.
   the beat) · Mix · Anchors · Lissajous · Orbit · Sine wave · Smoke · Ink ·
   Rainbow · Aqua · Blink · Vortex · Kaleido · Comet · Pulse · Bounce · Shanshui
 - **Autoplay** — changes the whole scene (mode, filter, material, composition)
-  on the beat, every four bars and at every drop; picking a tab by hand takes
-  over again. It never picks Paper, which turns the whole screen light, and
-  shows Shanshui only by night
+  every four bars, on the first beat of a bar, and at every drop; picking a tab
+  by hand takes over again. It never picks Paper, which turns the whole screen
+  light, and shows Shanshui only by night
+- **Flowing changes** — a new mode, filter, material or composition flows out of
+  the button that was pressed and washes the old picture off. It sets out at
+  once and has arrived as a beat falls, on the first one of a bar if that is near
+  enough; at a drop autoplay lets it burst out of the middle. Settings ›
+  Composition turns it off, and scenes change at once again
 - **Instruments as sources** — besides the microphone, a tab or a file:
   - an **audio interface**, opened with all its inputs; each source listens to
     one input (or all of them), so one interface can carry a drum mic, a piano

@@ -86,6 +86,7 @@
             .panel, .tooltip.visible { opacity: 0.999; }`;
         d.head.appendChild(st);
         await until(() => w.__audio && w.__audio.ready);
+        w.eval('config').WASH = false;     // the films' shots count on a new scene being there on the frame it is asked for
         // take over the frame loop
         w.__frame = w.update; w.update = function () {};
         await new Promise(r => w.requestAnimationFrame(() => w.requestAnimationFrame(() => w.requestAnimationFrame(r))));
