@@ -12,7 +12,7 @@ music and the fluid responds in colour, intensity and rhythm.
 - **Rhythm analysis** — a second, unsmoothed analyser tells kick, snare, notes
   and hats apart, sizes every hit and spots the drop after a breakdown. Every
   mode but Flow is choreographed from those events
-- **12 mode presets** — each a complete scene (physics + trajectory + palette +
+- **13 mode presets** — each a complete scene (physics + trajectory + palette +
   brightness): Flow (each band of the sound stirs in its own colour; the first
   screen) · Smoke (fog cannons fired by the drums) · Ink (brush strokes written
   on the beat) · Rainbow (a rainbow on the kick, a prism on the snare) · Aqua (jellyfish
@@ -20,14 +20,17 @@ music and the fluid responds in colour, intensity and rhythm.
   whirlpool that winds in a new arm on every kick) · Kaleido (a mandala drawn
   ring by ring) · Comet (a meteor shower) · Pulse (rings out on the kick, in on
   the snare) · Bounce (drops leaping out of a ring of liquid, each at its own
-  pace and for its own notes) · Mix (two or three of them at once, each in its
-  own colours)
-- **16 trajectories**: Random (a different effect every two bars, switched on
+  pace and for its own notes) · Shanshui (mountains in ink on paper: a near one
+  rises on the kick, pillars on the snare, the notes are the far summits, and a
+  red sun comes up on the drop; the mist between them is the fluid) · Mix (two or
+  three of them at once, each in its own colours)
+- **17 trajectories**: Random (a different effect every two bars, switched on
   the beat) · Mix · Anchors · Lissajous · Orbit · Sine wave · Smoke · Ink ·
-  Rainbow · Aqua · Blink · Vortex · Kaleido · Comet · Pulse · Bounce
+  Rainbow · Aqua · Blink · Vortex · Kaleido · Comet · Pulse · Bounce · Shanshui
 - **Autoplay** — changes the whole scene (mode, filter, material, composition)
   on the beat, every four bars and at every drop; picking a tab by hand takes
-  over again. It never picks Paper, which turns the whole screen light
+  over again. It never picks Paper, which turns the whole screen light, and
+  shows Shanshui only by night
 - **Instruments as sources** — besides the microphone, a tab or a file:
   - an **audio interface**, opened with all its inputs; each source listens to
     one input (or all of them), so one interface can carry a drum mic, a piano
@@ -68,11 +71,13 @@ music and the fluid responds in colour, intensity and rhythm.
   filters (fluted Reeded glass, true Halftone, ASCII, 1-bit Dither)
 - **4 materials** — Classic (glowing pigment), Chrome (liquid metal), Oil
   (thin-film iridescence), Paper (the same picture as ink on a light sheet,
-  with dark text over it); any material stacks with any filter
+  with dark text over it); any material stacks with any filter. In Shanshui,
+  Chrome and Oil make it night: mountains of silver or of an oil film
 - **3 compositions** — Plain, Mirror (one wedge of the picture folded six times
   round the centre, turning slowly) and Push in (the whole picture drifts
   towards you, faster on every kick); any of them stacks with any mode,
-  material and filter
+  material and filter. In Shanshui, Mirror is a lake and Push in walks into the
+  mountains
 - **Brightness and highlights** — every mode has its own exposure, and bright
   colours keep their hue instead of burning out to white; both are sliders in
   Settings › Effects

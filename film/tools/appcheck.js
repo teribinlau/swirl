@@ -1,7 +1,7 @@
 // Smoke test of the app on its own (no film stage): loads ../public in WebGL 2, in WebGL 1 and as
 // a phone in portrait, clicks through every mode with the browser's fake microphone playing, then
 // draws one mode on paper, in the mirrors, in both and pushed in (the paper has to be a light picture,
-// with dark text over it), runs the Random trajectory and autoplay for a few seconds each, then instruments: a fake MIDI drum
+// with dark text over it) and the mountains with their lake, on foot and by night, runs the Random trajectory and autoplay for a few seconds each, then instruments: a fake MIDI drum
 // kit played into Mix with an effect of its own, and the second input of the fake (stereo) microphone
 // as a source; then Surround, with the microphone panned hard to one side and to the other: it must
 // be heard there and the main picture must move into that half of the screen; and reports page
@@ -12,7 +12,7 @@ const { PNG } = require('pngjs');
 const fs = require('fs'), path = require('path');
 const FILM = path.resolve(__dirname, '..');
 const keep = process.argv.includes('--shots');
-const MODES = ['FLOW', 'SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE', 'BOUNCE', 'MIX'];
+const MODES = ['FLOW', 'SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE', 'BOUNCE', 'SHANSHUI', 'MIX'];
 const CONFIGS = [
     { name: 'webgl2', context: { viewport: { width: 1280, height: 720 } } },
     { name: 'webgl1', context: { viewport: { width: 1280, height: 720 } }, webgl1: true },
@@ -85,8 +85,9 @@ const CONFIGS = [
                 }
             }
         }
-        // the paper and the compositions, from their tabs, with a mode that leaves most of the screen empty
-        await page.evaluate(() => applyPreset('AQUA'));
+        // the paper and the compositions, from their tabs, with a mode that leaves most of the screen empty; then the mountains
+        // (see LANDSCAPE in the app), which are on paper by day whatever the material, and by night in CHROME and OIL.
+        // (A GPU without their shaders shows mist in the dark: reported, not a failure.)
         const brightness = async () => {
             const { data } = PNG.sync.read(await page.screenshot());
             let sum = 0; for (let i = 0; i < data.length; i += 4) sum += data[i] + data[i + 1] + data[i + 2];
@@ -94,14 +95,17 @@ const CONFIGS = [
         };
         const pick = (row, name) => page.evaluate(([r, n]) => document.querySelector(`.${r}s button[data-${r}="${n}"]`).click(), [row, name]);
         const looks = [];
-        for (const [material, composition] of [['DEFAULT', 'MIRROR'], ['PAPER', 'MIRROR'], ['PAPER', 'PLAIN'], ['PAPER', 'PUSH'], ['DEFAULT', 'PUSH'], ['DEFAULT', 'PLAIN']]) {
-            await pick('material', material); await pick('composition', composition);
+        const land = await page.evaluate(() => typeof landReady === 'function' && landReady());
+        if (!land) row.push('no mountains on this GPU: mist');
+        for (const [mode, material, composition] of [['AQUA', 'DEFAULT', 'MIRROR'], ['AQUA', 'PAPER', 'MIRROR'], ['AQUA', 'PAPER', 'PLAIN'], ['AQUA', 'PAPER', 'PUSH'], ['AQUA', 'DEFAULT', 'PUSH'], ['AQUA', 'DEFAULT', 'PLAIN'],
+            ...land ? [['SHANSHUI', 'DEFAULT', 'PLAIN'], ['SHANSHUI', 'DEFAULT', 'MIRROR'], ['SHANSHUI', 'PAPER', 'PUSH'], ['SHANSHUI', 'CHROME', 'MIRROR'], ['SHANSHUI', 'OIL', 'PLAIN'], ['AQUA', 'DEFAULT', 'PLAIN']] : []]) {
+            await pick('mode', mode); await pick('material', material); await pick('composition', composition);
             await page.waitForTimeout(700);
-            const light = await brightness(), paper = material === 'PAPER';
+            const light = await brightness(), paper = material === 'PAPER' || (mode === 'SHANSHUI' && material === 'DEFAULT');
             const text = await page.evaluate(() => getComputedStyle(document.querySelector('.modes button.active')).color.match(/\d+/g).slice(0, 3).reduce((a, b) => a + +b, 0) / 765);
             const ok = paper ? light > 0.5 && text < 0.3 : light > 0.004 && light < 0.5 && text > 0.8;
             if (!ok) failed = true;
-            looks.push(`${material}+${composition} ${light.toFixed(3)}${ok ? '' : ' (WRONG)'}`);
+            looks.push(`${mode} ${material}+${composition} ${light.toFixed(3)}${ok ? '' : ' (WRONG)'}`);
         }
         row.push('looks: ' + looks.join(', '));
         // the Random trajectory, then autoplay, a few seconds each

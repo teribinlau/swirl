@@ -1760,6 +1760,9 @@ let water = null;           // { field, drops, amount, since, wet }: made when t
 let waterDisplay = null;    // whether the display shader links with the water in it (found out once)
 // The liquid rings on the screen (see LIQUID): a mode's own, and any whose mode has just been left.
 const liquids = [];
+// The mountains (see LANDSCAPE): made when their mode is first played.
+let land = null;
+let pageLight = false;      // whether the page is dressed for a light picture (see tendPage)
 
 updateKeywords();
 initFramebuffers();
@@ -1778,6 +1781,8 @@ function update () {
         initFramebuffers();
     applyInputs();
     liquidTend(dt);
+    landTend();
+    tendPage();
     if (!config.PAUSED)
         step(dt);
     lastStepDt = config.PAUSED ? 0 : frameTime;
@@ -1890,23 +1895,25 @@ function step (dt) {
 
 function render (target) {
     // The mirrors, the paper and the shader filters re-sample the finished picture, so the scene is drawn
-    // off-screen first and the last pass that is on puts it on the canvas.
-    const paper = paperShows();
-    const filter = target == null && shaderFilter && useVariant(filterMaterial, filterKeywords(shaderFilter, paper)) ? shaderFilter : null;
-    const mirrors = config.COMPOSITION === 'MIRROR' && useVariant(finishMaterial, ['MIRROR']);
+    // off-screen first and the last pass that is on puts it on the canvas. The landscape is on paper already.
+    const mountains = landShows(), light = lightShows(), paper = light && !mountains;
+    const filter = target == null && shaderFilter && useVariant(filterMaterial, filterKeywords(shaderFilter, light)) ? shaderFilter : null;
+    const mirrors = !mountains && config.COMPOSITION === 'MIRROR' && useVariant(finishMaterial, ['MIRROR']);      // (the landscape is mirrored in a lake of its own)
     const picture = filter ? sceneTarget = canvasTarget(sceneTarget) : target;
-    if (paper || mirrors) {
+    if (mountains)
+        drawAtPace(landPace, picture, drawLand);
+    else if (paper || mirrors) {
         finishTarget = canvasTarget(finishTarget, paper);
         renderScene(finishTarget, paper);
         drawFinish(picture, paper, mirrors);
     } else
         renderScene(picture);
     if (filter)
-        drawFilter(filter, paper);
+        drawFilter(filter, light);
     if (target != null) return;
     if (!filter) sceneTarget = releaseTarget(sceneTarget);
     if (!paper && !mirrors) finishTarget = releaseTarget(finishTarget);
-    if (!paper) sheetTarget = releaseTarget(sheetTarget);
+    if (!light && !mountains) sheetTarget = releaseTarget(sheetTarget);
 }
 
 // light: for the paper, which wants the light the dye gives, as strong as it is, on nothing (see displayKeywords)
@@ -1955,6 +1962,31 @@ function useVariant (material, keywords) {
     return linkStatus.get(program);
 }
 
+// Programs that take a moment to compile: asked for the first time this is called, and there (true) once they are done,
+// without a frame waiting for them where the browser can tell (KHR_parallel_shader_compile). P: { state: 'none' }, where they
+// are kept, by the names they have in `kinds` (name: fragment shader source), as { program, uniforms }.
+function programsReady (P, vertexSource, kinds) {
+    if (P.state === 'none') {
+        const shader = (type, source) => { const s = gl.createShader(type); gl.shaderSource(s, source); gl.compileShader(s); return s; };
+        const vertex = shader(gl.VERTEX_SHADER, vertexSource);
+        for (const k in kinds) {
+            const program = gl.createProgram();
+            gl.attachShader(program, vertex);
+            gl.attachShader(program, shader(gl.FRAGMENT_SHADER, kinds[k]));
+            gl.linkProgram(program);
+            P[k] = { program, uniforms: null };
+        }
+        P.state = 'asked';
+    }
+    if (P.state === 'asked') {
+        const parallel = gl.getExtension('KHR_parallel_shader_compile'), all = Object.keys(kinds).map(k => P[k]);
+        if (parallel && !all.every(p => gl.getProgramParameter(p.program, parallel.COMPLETION_STATUS_KHR))) return false;
+        P.state = all.every(p => gl.getProgramParameter(p.program, gl.LINK_STATUS)) ? 'ready' : 'failed';
+        if (P.state === 'ready') for (const p of all) p.uniforms = getUniforms(p.program);
+    }
+    return P.state === 'ready';
+}
+
 // An off-screen target the size of the canvas: the one given, or a new one if it does not fit (any more).
 // deep: half floats, for light brighter than the screen.
 function canvasTarget (target, deep = false) {
@@ -1976,9 +2008,65 @@ function releaseTarget (target) {
     return null;
 }
 
-// Whether the picture is ink on paper. (A GPU that cannot link the shaders shows the plain picture.)
-function paperShows () {
+// How finely the most a mode asks of the graphics card is drawn (the liquid, the landscape). Where the frames come too slowly
+// it is done at 0.7 of the size, and then at half of it; if that does not make them quicker, it was not the drawing, and it goes back.
+function newPace () { return { scale: 1, time: 0, frames: 0, late: 0, before: 0, settled: false, sheet: null }; }
+function paceWatch (P, dt) {
+    if (P.settled) return;
+    P.time += dt; P.frames++;
+    if (dt > 1 / 50) P.late += dt;
+    if (P.time < 2) return;
+    const frame = P.time / P.frames, late = P.late > 0.6 * P.time;
+    P.time = P.frames = P.late = 0;
+    if (P.before && frame > 0.9 * P.before) { P.scale = Math.min(1, P.scale / 0.7); P.settled = true; }
+    else if (!late) P.before = 0;
+    else if (P.scale > 0.5) { P.before = frame; P.scale *= 0.7; }
+    else P.settled = true;
+}
+// draw(target) onto `target`, at that size: if it is coarser, on a sheet of its own first, and from there onto the picture.
+function drawAtPace (P, target, draw) {
+    if (P.scale === 1) { draw(target); return; }
+    const w = Math.round(P.scale * (target == null ? gl.drawingBufferWidth : target.width)), h = Math.round(P.scale * (target == null ? gl.drawingBufferHeight : target.height));
+    if (!P.sheet || P.sheet.width !== w || P.sheet.height !== h) {
+        releaseTarget(P.sheet);
+        P.sheet = createFBO(w, h, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, P.sheet.fbo);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.clearColor(0, 0, 0, 1);
+    draw(P.sheet);
+    copyProgram.bind();
+    gl.uniform1i(copyProgram.uniforms.uTexture, P.sheet.attach(0));
+    blit(target);
+}
+
+// Whether the picture is ink on paper: a light one. (A GPU that cannot link the shaders shows the plain picture.)
+function lightShows () {
+    if (landShows()) return !landNight();
     return config.MATERIAL === 'PAPER' && useVariant(sheetMaterial, []) && useVariant(finishMaterial, ['PAPER']);
+}
+
+// The sheet of paper for a picture of this size, drawn once; its finest grain is wide enough for 1600 pixels.
+function paperSheet (width, height) {
+    if (sheetTarget && sheetTarget.across === width && sheetTarget.up === height) return sheetTarget;
+    const k = Math.min(1, 1600 / Math.max(width, height));
+    releaseTarget(sheetTarget);
+    sheetTarget = createFBO(Math.round(width * k), Math.round(height * k), gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    sheetTarget.across = width; sheetTarget.up = height;
+    useVariant(sheetMaterial, []);
+    sheetMaterial.bind();
+    gl.uniform2f(sheetMaterial.uniforms.size, 720 * width / height, 720);
+    blit(sheetTarget);
+    return sheetTarget;
+}
+
+// What is written over the picture has to be dark on a light one (see body.on-paper in index.html).
+function tendPage () {
+    const light = lightShows();
+    if (light === pageLight) return;
+    pageLight = light;
+    document.body.classList.toggle('on-paper', light);
 }
 
 // The last step (see finishShaderSource): finishTarget onto `target`.
@@ -1987,16 +2075,7 @@ function drawFinish (target, paper, mirrors) {
     const height = target == null ? gl.drawingBufferHeight : target.height;
 
     gl.disable(gl.BLEND);
-    if (paper && !(sheetTarget && sheetTarget.across === width && sheetTarget.up === height)) {
-        // the sheet, drawn once for a size of the screen; its finest grain is wide enough for 1600 pixels
-        const k = Math.min(1, 1600 / Math.max(width, height));
-        releaseTarget(sheetTarget);
-        sheetTarget = createFBO(Math.round(width * k), Math.round(height * k), gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
-        sheetTarget.across = width; sheetTarget.up = height;
-        sheetMaterial.bind();
-        gl.uniform2f(sheetMaterial.uniforms.size, 720 * width / height, 720);
-        blit(sheetTarget);
-    }
+    if (paper) paperSheet(width, height);
 
     const both = paper && mirrors && useVariant(finishMaterial, ['PAPER', 'MIRROR']);
     if (!both) finishMaterial.setKeywords([paper ? 'PAPER' : 'MIRROR']);
@@ -3988,6 +4067,11 @@ const TRAJECTORY = {
         const u = (t * (0.8 + 0.07 * i) + i * 0.17) % 1;
         return { x: 0.2 + 0.12 * i, y: 0.25 + 2.2 * u * (1 - u), dx: 0, dy: 1 - 2 * u };
     },
+    SHANSHUI: (i, t) => {
+        // SHANSHUI is played by its rig; this is a stand-in for it where its shaders cannot run: mist that
+        // rises in six valleys, the bass at the bottom.
+        return { x: (0.13 + 0.37 * i + 0.01 * t) % 1, y: 0.12 + 0.13 * i, dx: 0.3 * Math.sin(0.4 * t + i), dy: 1 };
+    },
 };
 
 let currentTrajectory = 'ANCHORS';
@@ -4082,8 +4166,7 @@ function applyFilter () {
 }
 
 // Reflect config.MATERIAL in the material tab bar. The shader side needs no
-// push — render() reads config.MATERIAL every frame. Paper is a light picture:
-// what is written over it has to be dark (see body.on-paper in index.html).
+// push — render() reads config.MATERIAL every frame.
 const MATERIALS = ['DEFAULT', ...Object.keys(SURFACES), 'PAPER'];
 function materialName () { return MATERIALS.includes(config.MATERIAL) ? config.MATERIAL : 'DEFAULT'; }
 function applyMaterial () {
@@ -4091,7 +4174,6 @@ function applyMaterial () {
     document.querySelectorAll('.materials button').forEach(b => {
         b.classList.toggle('active', b.dataset.material === name);
     });
-    document.body.classList.toggle('on-paper', paperShows());
 }
 
 // The same for config.COMPOSITION and its tab bar.
@@ -4108,7 +4190,7 @@ function applyAudioInputs (audio) {
     // that cannot link their shaders they fall back to the code below: most to their plain
     // versions, SMOKE, INK, RAINBOW, RANDOM and MIX to the stationary anchors.
     stageFrame++;
-    if (RIGS[currentTrajectory] && audio.rhythm && stampsLinked) { runRig(audio); return; }
+    if (RIGS[currentTrajectory] && audio.rhythm && stampsLinked && !(currentTrajectory === 'SHANSHUI' && landPrograms.state === 'failed')) { runRig(audio); return; }
     rigCurl = 0;
     if (AUDIO.SURROUND) {
         // Surround: the three parts of the stage, each with its share of every band (see SURROUND)
@@ -4283,7 +4365,7 @@ function audioBurst (amount, audio, gain) {
 // body. The frame of the hit is the frame with the most new light and the
 // hardest push: a column of smoke stands in the air at once, a brush stroke is
 // half drawn, a ripple begins as a flash. What follows carries that motion on
-// towards the next hit. Each of the ten answers the drums in its own way:
+// towards the next hit. Each of the eleven answers the drums in its own way:
 //
 //            kick / bass note        snare / a mid note            hats
 //   SMOKE    the centre cannon       the outer pair, a gust back   two small vents tick
@@ -4298,6 +4380,9 @@ function audioBurst (amount, audio, gain) {
 //   PULSE    a ring out              a ring in / a short ring      a quick ripple
 //   BOUNCE   the ring is stamped on  the ring turns / one drop     they glint
 //                                    leaps for it
+//   SHANSHUI a mountain rises, a     steep pillars farther back /  wild geese beat
+//            wave runs along         a summit on the skyline       their wings
+//            the ranges
 //
 // and each keeps a quiet bed going from the sustained levels, so music without
 // drums still moves; the bed ducks under every kick, the way a mix does. With no
@@ -5595,29 +5680,10 @@ const liquidBeadSource = liquidCommonSource + `
 `;
 
 // Its three programs. They take a moment to compile, so they are asked for when a ring is first made and used once they are
-// there, without a frame waiting for them where the browser can tell (KHR_parallel_shader_compile).
+// there (see programsReady).
 const liquidPrograms = { floor: null, drop: null, bead: null, state: 'none' };      // none, asked, ready, failed
 function liquidReady () {
-    const P = liquidPrograms, kinds = { floor: liquidFloorSource, drop: liquidDropSource, bead: liquidBeadSource };
-    if (P.state === 'none') {
-        const shader = (type, source) => { const s = gl.createShader(type); gl.shaderSource(s, source); gl.compileShader(s); return s; };
-        const vertex = shader(gl.VERTEX_SHADER, liquidVertexSource);
-        for (const k in kinds) {
-            const program = gl.createProgram();
-            gl.attachShader(program, vertex);
-            gl.attachShader(program, shader(gl.FRAGMENT_SHADER, kinds[k]));
-            gl.linkProgram(program);
-            P[k] = { program, uniforms: null };
-        }
-        P.state = 'asked';
-    }
-    if (P.state === 'asked') {
-        const parallel = gl.getExtension('KHR_parallel_shader_compile');
-        if (parallel && !Object.keys(kinds).every(k => gl.getProgramParameter(P[k].program, parallel.COMPLETION_STATUS_KHR))) return false;
-        P.state = Object.keys(kinds).every(k => gl.getProgramParameter(P[k].program, gl.LINK_STATUS)) ? 'ready' : 'failed';
-        if (P.state === 'ready') for (const k in kinds) P[k].uniforms = getUniforms(P[k].program);
-    }
-    return P.state === 'ready';
+    return programsReady(liquidPrograms, liquidVertexSource, { floor: liquidFloorSource, drop: liquidDropSource, bead: liquidBeadSource });
 }
 
 const liquidWaveData = new Float32Array(LIQUID.WAVES * 4), liquidWaveLook = new Float32Array(LIQUID.WAVES * 4);
@@ -5705,40 +5771,10 @@ function liquidDraw (L, target) {
 // All that are on the screen, over the picture of the fluid.
 function drawLiquids (target) {
     if (!liquids.some(L => L.show > 0.004) || !liquidReady()) return;
-    const P = liquidPace;
-    if (P.scale === 1) { for (const L of liquids) if (L.show > 0.004) liquidDraw(L, target); return; }
-    // coarser: on a smaller sheet of its own first, and from there onto the picture
-    const w = Math.round(P.scale * (target == null ? gl.drawingBufferWidth : target.width)), h = Math.round(P.scale * (target == null ? gl.drawingBufferHeight : target.height));
-    if (!P.sheet || P.sheet.width !== w || P.sheet.height !== h) {
-        if (P.sheet) { gl.deleteTexture(P.sheet.texture); gl.deleteFramebuffer(P.sheet.fbo); }
-        P.sheet = createFBO(w, h, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
-    }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, P.sheet.fbo);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.clearColor(0, 0, 0, 1);
-    for (const L of liquids) if (L.show > 0.004) liquidDraw(L, P.sheet);
-    copyProgram.bind();
-    gl.uniform1i(copyProgram.uniforms.uTexture, P.sheet.attach(0));
-    blit(target);
+    drawAtPace(liquidPace, target, to => { for (const L of liquids) if (L.show > 0.004) liquidDraw(L, to); });
 }
-
-// How finely they are drawn. It is the most a mode asks of the graphics card, so where the frames come too slowly it is done
-// at 0.7 of the size, and then at half of it; if that does not make them quicker, it was not the drawing, and it goes back.
-const liquidPace = { scale: 1, time: 0, frames: 0, late: 0, before: 0, settled: false, sheet: null };
-function liquidWatch (dt) {
-    const P = liquidPace;
-    if (P.settled || liquidPrograms.state !== 'ready') return;
-    P.time += dt; P.frames++;
-    if (dt > 1 / 50) P.late += dt;
-    if (P.time < 2) return;
-    const frame = P.time / P.frames, late = P.late > 0.6 * P.time;
-    P.time = P.frames = P.late = 0;
-    if (P.before && frame > 0.9 * P.before) { P.scale = Math.min(1, P.scale / 0.7); P.settled = true; }
-    else if (!late) P.before = 0;
-    else if (P.scale > 0.5) { P.before = frame; P.scale *= 0.7; }
-    else P.settled = true;
-}
+const liquidPace = newPace();
+function liquidWatch (dt) { if (liquidPrograms.state === 'ready') paceWatch(liquidPace, dt); }
 
 // Once a frame, after the modes have played: a ring whose mode has been left sinks back and is gone in half a second.
 const LIQUID_REST = { rest: 0, lift: 0, notes: 0, busy: 1, kick: 0, snare: 0, hat: 0, drop: false, tones: null };
@@ -5758,6 +5794,476 @@ function liquidTend (dt) {
         }
         L.fed = false;
     }
+}
+
+// ============================================================
+// LANDSCAPE — ink mountains on paper (RIGS.SHANSHUI), raised by the music.
+//
+// Nine ranges stand one behind the other, the nearest dark and the farthest next to nothing, each
+// with its foot in the mist. A mountain is drawn up out of its range the way a liquid is: a smooth
+// swell that shoots up, swings past its height and settles, and as it comes to rest its outline turns
+// to rock. It stands for a few bars and sinks back. All of them are springs, and what raises one
+// sends a wave along the ranges that heaves the others as it runs past.
+//
+// The mist is the fluid: the rig lets it rise in the valleys, and what moves the mountains stirs it.
+//
+// The heights are worked out here once a frame, a row of a small texture for each range (landRows).
+// The picture is then one pass over the screen (landSource): a pixel shows the nearest range that
+// reaches up to it, so it is painted once however many there are.
+//
+// Lengths are in heights of the picture; x runs from 0 to 1 across it.
+// ============================================================
+const LAND = {
+    RANGES: 9,
+    COLUMNS: 512,           // places across the picture the height of a range is kept at
+    TALLEST: 2,             // the highest it can be there, in units of landTall()
+    SHORE: 0.26,            // how high the lake stands with MIRROR,
+    ABOVE: 0.72,            // and how much the land is drawn together above it
+    HILLS: 9,               // mountains in a range, at most
+    OUTLINE: 128,           // places from one end of a mountain's outline to the other
+    BRUSH: 512,             // size of the texture its brushwork is taken from
+    GEESE: 7,               // wild geese in a skein, at most
+};
+// Where a range stands. t: how far off it is, 0 the nearest, 1 the farthest (below 0: one we are just walking past).
+const landFoot = t => -0.06 + 1.1 * (1 - 1 / (1 + 1.5 * t)) - (t < 0 ? 43 * t * t : 0);      // how high up the picture its foot is
+const landTall = t => 0.46 - 0.29 * t;                          // how high a mountain of height 1 is
+const landZoom = t => 1.35 - 0.35 * t;                          // how much larger everything is than in the farthest
+
+// The lie of the land where no mountain stands: low ridges, the same again after 1024 places.
+let landLow = null;
+// The outlines a mountain can have, 0 at both ends and 1 at the summit: broad ones with shoulders, and groups of steep pillars.
+let landPeaks = null, landPillars = null;
+function landForms () {
+    if (landLow) return;
+    landLow = new Float32Array(1025);
+    let most = 0;
+    for (let cells = 4, a = 1; cells <= 256; cells *= 2, a *= 0.48) {
+        const v = Float32Array.from({ length: cells }, Math.random);
+        for (let k = 0; k < 1024; k++) {
+            const x = k * cells / 1024, i = Math.floor(x), f = x - i, h = v[i] + (v[(i + 1) % cells] - v[i]) * f * f * (3 - 2 * f);
+            landLow[k] += a * (cells < 32 ? 1 - Math.abs(2 * h - 1) : h);
+        }
+    }
+    for (let k = 0; k < 1024; k++) most = Math.max(most, landLow[k]);
+    for (let k = 0; k < 1024; k++) landLow[k] /= most;
+    landLow[1024] = landLow[0];
+
+    const n = LAND.OUTLINE;
+    const outline = (tops, steep, rough) => {
+        const h = new Float32Array(n + 2), from = Math.random();
+        let most = 0;
+        for (let k = 0; k <= n; k++) {
+            const u = 2 * k / n - 1;
+            let sum = 0;
+            for (const p of tops) sum += Math.pow(p.high / (1 + Math.pow(Math.abs((u - p.at) / p.wide), steep)), 5);
+            h[k] = Math.pow(sum, 0.2) * (1 + rough * (landLowAt(from + 0.45 * u) + 0.5 * landLowAt(from + 1.7 * u) - 0.75)) * stepUp(1, 0.72, Math.abs(u));
+            most = Math.max(most, h[k]);
+        }
+        return h.map(v => v / most);
+    };
+    const some = (from, to) => from + (to - from) * Math.random();
+    landPeaks = Array.from({ length: 14 }, () => {
+        const at = some(-0.16, 0.16), tops = [{ at, high: 1, wide: some(0.20, 0.28) }], m = 3 + Math.floor(3 * Math.random());
+        for (let k = 0; k < m; k++) {
+            const out = some(0.16, 0.56);
+            tops.push({ at: at + (k % 2 ? -out : out), high: 0.94 - 1.05 * out + some(-0.05, 0.10), wide: some(0.07, 0.17) });
+        }
+        return outline(tops, 1.75, 0.42);
+    });
+    landPillars = Array.from({ length: 10 }, () => {
+        const m = 4 + Math.floor(3 * Math.random()), first = Math.floor(m * Math.random());
+        return outline(Array.from({ length: m }, (_, k) => ({
+            at: -0.60 + 1.20 * (k + some(0, 0.6)) / (m - 0.4), high: k === first ? 1 : some(0.55, 0.92), wide: some(0.08, 0.15),
+        })), 2.8, 0.55);
+    });
+}
+function landLowAt (x) { x = (x - Math.floor(x)) * 1024; const i = Math.floor(x); return landLow[i] + (landLow[i + 1] - landLow[i]) * (x - i); }
+
+const newRange = () => ({ hills: [], from: Math.random(), shift: 0, rise: 0, riseV: 0, show: 0 });
+// The landscape, made on first use. Whoever plays it asks for it on every frame, which keeps it on the screen.
+function landscape () {
+    if (!land) {
+        withSeed(20260101, landForms);
+        land = {
+            ranges: Array.from({ length: LAND.RANGES }, newRange), travel: 0, waves: [], notes: [], aspect: 1,
+            play: { low: 0, mid: 0, high: 0, loud: 0, kick: 0, hat: 0 },
+            sun: { x: 0.7, show: 0, up: 0, upV: 0, left: 0 },
+            geese: Array.from({ length: LAND.GEESE }, () => ({ tip: 0.3, v: 0, wait: -1, hit: 0 })), skein: { at: -0.2, high: 0.82, way: 1, size: 5, rest: 0 },
+            drift: 0, ripple: 0, stirred: 0, bytes: new Uint8Array(LAND.COLUMNS * LAND.RANGES * 4), texture: null, brush: null, mist: null, mistToo: null, fed: false, on: false,
+        };
+    }
+    land.fed = true;
+    return land;
+}
+
+// A mountain is raised in range i: its summit at x, `wide` from there to where it ends on either side, `high` times
+// landTall(). quick: how many times a second it swings; soft: how soon that dies away; stand: seconds before it sinks.
+// Returns the mountain: its height may still be added to while the size of the hit that raised it is being found out.
+function landRaise (i, x, wide, high, { pillars = false, quick = 1.6, soft = 0.30, stand = 2.2, sink = 1.4 } = {}) {
+    const L = land, v = stageView, list = pillars ? landPillars : landPeaks;
+    if (v) {
+        // in a part of the stage (see SURROUND) it is as much smaller, and on an upright screen, whose parts lie one above the
+        // other, in the ranges that part covers
+        x = v.x0 + v.w * (v.fx ? 1 - x : x);
+        i = Math.round((v.y0 + v.h * (v.fy ? 1 - i / (LAND.RANGES - 1) : i / (LAND.RANGES - 1))) * (LAND.RANGES - 1));
+        wide *= v.s; high *= Math.sqrt(v.s);
+    }
+    const range = L.ranges[i], size = Math.min(1, 0.42 + 0.33 * L.aspect), t = i / (LAND.RANGES - 1);        // on an upright screen they are smaller
+    const m = {
+        x: 0.5 + (x - 0.5) / landZoom(t) + range.shift, wide: wide * size, high: high * size, unit: size * (v ? Math.sqrt(v.s) : 1), form: list[Math.floor(Math.random() * list.length)], back: Math.random() < 0.5,
+        k: Math.pow(6.2832 * quick, 2), c: 2 * soft * 6.2832 * quick, stand, sink, age: 0, y: 0, v: 0,
+    };
+    range.hills.push(m);
+    if (range.hills.length > LAND.HILLS) range.hills.shift();
+    return m;
+}
+// A wave runs along the ranges both ways from x, strongest in range i.
+function landWave (i, x, strong) {
+    const v = stageView;
+    if (v) x = v.x0 + v.w * (v.fx ? 1 - x : x);
+    const w = { i, x, strong, age: 0 };
+    land.waves.push(w);
+    if (land.waves.length > 6) land.waves.shift();
+    return w;
+}
+
+// One frame of it, after the rig has played.
+function landTend () {
+    const L = land;
+    if (!L) return;
+    if (!L.fed) { L.on = false; return; }
+    if (!L.on) { L.ranges = L.ranges.map(newRange); L.waves.length = 0; L.on = true; }       // back after a while: from the beginning
+    L.fed = false;
+    L.aspect = canvas.width / canvas.height;
+    if (config.PAUSED) return;
+    if (landPrograms.state === 'ready') paceWatch(landPace, frameTime);
+    const dt = frameTime, P = L.play, n = LAND.RANGES - 1, ahead = config.COMPOSITION === 'PUSH';
+
+    // The land goes by, slowly, the near ranges faster than the far ones, and a kick gives it a nudge; or, with PUSH, we walk
+    // into it: the ranges come nearer, one after another is passed, and a new one comes up at the far end.
+    const walk = ahead ? composition.pace * 0.55 * dt : 0, pan = (0.004 + 0.010 * P.loud + 0.022 * P.kick) * dt;
+    L.travel += walk;
+    if (L.travel >= 1) { L.travel -= 1; L.ranges.shift(); L.ranges.push(newRange()); for (const w of L.waves) w.i--; }
+    if (!ahead && L.travel > 0) L.travel = Math.max(0, L.travel - dt * 0.8);
+
+    for (const w of L.waves) { w.from = w.age * 0.95; w.age += dt; w.to = w.age * 0.95; }
+    L.waves = L.waves.filter(w => w.age < 1.1);
+
+    L.ranges.forEach((range, i) => {
+        const t = (i - L.travel) / n, zoom = landZoom(t);
+        range.shift += pan * (1.35 - t);
+        range.show = Math.min(1, range.show + dt / 0.8);
+        // low hills, as high as the sound of the pitch range that belongs here: the bass in front, the treble far away
+        const level = t < 0.35 ? P.low : t < 0.7 ? P.mid : P.high;
+        ease(range, 'rise', 'riseV', 0.17 + 0.42 * level, 5, dt);
+        for (let j = range.hills.length - 1; j >= 0; j--) {
+            const m = range.hills[j], x = 0.5 + (m.x - range.shift - 0.5) * zoom;
+            m.age += dt;
+            for (const w of L.waves) {
+                // the wave runs past: it is heaved, the less the further from where the wave began
+                const off = Math.abs(x - w.x) * L.aspect;
+                if (off >= w.from && off < w.to && m.age > 0.1) m.v += w.strong * 1.5 * m.high * Math.exp(-w.age / 0.5) * Math.exp(-0.5 * Math.pow((i - w.i) / 2.2, 2));
+            }
+            const goal = m.high * (m.age < m.stand ? 1 : Math.exp((m.stand - m.age) / m.sink)), steps = Math.ceil(dt / 0.009), h = dt / steps;
+            for (let s = 0; s < steps; s++) { m.v += (m.k * (goal - m.y) - m.c * m.v) * h; m.y += m.v * h; }
+            if ((m.age > m.stand && m.y < 0.01) || x + m.wide * zoom < -0.1) range.hills.splice(j, 1);
+        }
+    });
+
+    // Wild geese go by in the sky, one skein after another, and beat their wings on the hats, the leader first; without any,
+    // each beats them now and then of its own accord.
+    const K = L.skein;
+    K.at += K.way * (0.026 + 0.012 * P.loud) * dt;
+    K.rest += dt;
+    if (K.at < -0.3 || K.at > 1.3) Object.assign(K, { way: Math.random() < 0.5 ? 1 : -1, high: 0.74 + 0.16 * Math.random(), size: 3 + Math.floor((LAND.GEESE - 2) * Math.random()) }), K.at = K.way > 0 ? -0.1 : 1.1;
+    const beats = P.hat > 0 ? P.hat : K.rest > 1.4 ? 0.5 : 0;
+    if (beats) K.rest = 0;
+    L.geese.forEach((g, k) => {
+        if (beats && g.wait < 0) { g.wait = 0.035 * Math.ceil(k / 2); g.hit = beats; }
+        if (g.wait >= 0 && (g.wait -= dt) < 0) g.v -= 9 + 9 * g.hit;
+        ease(g, 'tip', 'v', 0.32, 11, dt);
+    });
+
+    const sun = L.sun;
+    sun.left -= dt;
+    ease(sun, 'up', 'upV', sun.left > 0 ? 1 : 0, sun.left > 0 ? 3.2 : 0.7, dt);
+    L.drift = (L.drift + 0.012 * dt) % 1;
+    L.stirred = Math.max(P.kick, L.stirred * Math.exp(-dt / 0.5));
+    L.ripple = (L.ripple + (0.035 + 0.05 * L.stirred) * config.COMPOSITION_SPEED * dt) % 1;
+    P.low = P.mid = P.high = P.loud = P.kick = P.hat = 0;
+}
+
+// The heights as the picture takes them, a row for each range: r + g / 255 the height, 1 standing for LAND.TALLEST;
+// b how steeply it rises to the right; a how wet the ink is, 1 when it has just been put there.
+const landSum = new Float32Array(LAND.COLUMNS), landWet = new Float32Array(LAND.COLUMNS);
+function landRows (L) {
+    const N = LAND.COLUMNS, sum = landSum, wet = landWet, last = LAND.OUTLINE, bytes = L.bytes;
+    L.ranges.forEach((range, i) => {
+        const t = (i - L.travel) / (LAND.RANGES - 1), zoom = landZoom(t), low = 0.55 * L.aspect;
+        for (let k = 0; k < N; k++) {
+            const h = range.rise * landLowAt(range.from + (0.5 + ((k + 0.5) / N - 0.5) / zoom + range.shift) * low);
+            sum[k] = h * h * h * h; wet[k] = 0;
+        }
+        for (const m of range.hills) {
+            if (m.y < 0.004) continue;
+            // a swell at first, rock when it has come to rest; and the higher it is drawn, the slimmer
+            const rock = 1 - Math.exp(-m.age / 0.32), stretch = m.high > 0 ? m.y / m.high : 0, fresh = Math.exp(-m.age / 0.7);
+            const wide = m.wide / L.aspect * zoom * (1.16 - 0.16 * Math.min(2, stretch)), at = 0.5 + (m.x - range.shift - 0.5) * zoom;
+            const from = Math.max(0, Math.ceil((at - wide) * N - 0.5)), to = Math.min(N - 1, Math.floor((at + wide) * N - 0.5));
+            for (let k = from; k <= to; k++) {
+                const u = ((k + 0.5) / N - at) / wide, x = (m.back ? 1 - u : 1 + u) * 0.5 * last, j = Math.floor(x), f = x - j;
+                const swell = (1 - u * u) * (1 - u * u), h = m.y * (swell + (m.form[j] + (m.form[j + 1] - m.form[j]) * f - swell) * rock), h4 = h * h * h * h;
+                sum[k] += h4; wet[k] += h4 * fresh;
+            }
+        }
+        // the soft greater of them all, with the waves running over it
+        for (let k = 0; k < N; k++) { wet[k] /= sum[k] + 1e-9; sum[k] = Math.sqrt(Math.sqrt(sum[k])); }
+        for (const w of L.waves) {
+            const a = 0.16 * w.strong * Math.exp(-w.age / 0.45) * Math.exp(-0.5 * Math.pow((i - w.i) / 2, 2));
+            if (a < 0.003) continue;
+            for (let k = 0; k < N; k++) { const d = (Math.abs((k + 0.5) / N - w.x) * L.aspect - w.to) / 0.075; if (d > -3 && d < 3) sum[k] += a * Math.exp(-d * d); }
+        }
+        // (how steep it is, over a stretch of it: the brush follows the flank, not every notch)
+        const reach = 9, slant = landTall(t) * N / L.aspect;
+        for (let k = 0, at = i * N * 4; k < N; k++, at += 4) {
+            const x = 255 * Math.min(0.999, sum[k] / LAND.TALLEST), a = Math.max(0, k - reach), b = Math.min(N - 1, k + reach), slope = (sum[b] - sum[a]) / (b - a) * slant;
+            bytes[at] = Math.floor(x); bytes[at + 1] = Math.round((x % 1) * 255);
+            bytes[at + 2] = Math.round(127.5 + 127.5 * slope / (1 + Math.abs(slope)));
+            bytes[at + 3] = Math.round(255 * Math.min(1, wet[k]));
+        }
+    });
+}
+
+// ---- how it is painted
+
+const landVertexSource = `
+    precision highp float;
+    attribute vec2 aPosition;
+    varying vec2 vUv;
+    void main () {
+        vUv = aPosition * 0.5 + 0.5;
+        gl_Position = vec4(aPosition, 0.0, 1.0);
+    }
+`;
+
+// What the brush leaves, once for all in a texture that repeats. r: clouds, for washes; g: streaks that run down (the second
+// coordinate), for the strokes that model the rock; b: clefts, for its ridges; a: grain.
+const landBrushSource = `
+    precision highp float;
+    varying vec2 vUv;
+
+    float hash (vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+    float noise (vec2 p, vec2 n) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        vec4 c = vec4(mod(i, n), mod(i + 1.0, n));
+        return mix(mix(hash(c.xy), hash(c.zy), f.x), mix(hash(c.xw), hash(c.zw), f.x), f.y);
+    }
+    float cloud (vec2 uv, vec2 n) {
+        float sum = 0.0, a = 0.5;
+        for (int i = 0; i < 6; i++) { sum += a * noise(uv * n, n); n *= 2.0; uv += 0.0; a *= 0.5; }
+        return sum;
+    }
+    float ridge (float v) { return 1.0 - abs(2.0 * v - 1.0); }
+
+    void main () {
+        float warp = cloud(vUv, vec2(6.0, 5.0));
+        vec2 s = vUv + vec2(0.045 * (warp - 0.5), 0.0);
+        float streaks = 0.5 * ridge(noise(s * vec2(56.0, 7.0), vec2(56.0, 7.0))) + 0.3 * ridge(noise(s * vec2(112.0, 13.0), vec2(112.0, 13.0))) + 0.2 * ridge(noise(s * vec2(224.0, 23.0), vec2(224.0, 23.0)));
+        float clefts = 0.55 * ridge(noise(s * vec2(12.0, 5.0), vec2(12.0, 5.0))) + 0.3 * ridge(noise(s * vec2(25.0, 11.0), vec2(25.0, 11.0))) + 0.15 * ridge(noise(s * vec2(50.0, 23.0), vec2(50.0, 23.0)));
+        gl_FragColor = vec4(cloud(vUv, vec2(4.0)), streaks, clefts, 0.6 * noise(vUv * 256.0, vec2(256.0)) + 0.4 * noise(vUv * 128.0, vec2(128.0)));
+    }
+`;
+
+const landSource = `
+    precision highp float;
+    precision highp sampler2D;
+
+    varying vec2 vUv;
+    uniform sampler2D uRanges;                  // see landRows
+    uniform sampler2D uBrush;                   // see landBrushSource
+    uniform sampler2D uSheet;                   // the paper (see sheetShaderSource)
+    uniform sampler2D uMist;                    // the fluid, seen from afar (see landMist)
+    uniform vec4 range[${LAND.RANGES}];         // from the nearest to the farthest: where its foot is, how high a mountain of height 1 is, how far off it is, its row
+    uniform vec4 place[${LAND.RANGES}];         // where in the brushwork it begins, how much larger its strokes are; how much of it shows
+    uniform vec4 frame;                         // width of the picture, one pixel, how strong the ink is, how thick the mist
+    uniform vec4 sun;                           // its place, its radius, how much of it shows
+    uniform vec4 goose[${LAND.GEESE}];          // its place, half its span, how high the tips of its wings are
+    uniform vec4 water;                         // MIRROR: how high the lake stands and how much the land is drawn together above it, how far its ripples have come, how it is stirred
+    uniform vec2 drift;                         // how far the mist has come
+    uniform vec3 night;                         // CHROME, OIL: how much it is night, how much of an oil film the light is, how much of the ink's own colour it keeps
+    uniform vec3 near;                          // the inks, as what they take out of the light: in front,
+    uniform vec3 far;                           // far off,
+    uniform vec3 stain;                         // and a second one here and there
+
+    const vec3 SHEET = ${SHEET};
+    const vec3 CINNABAR = vec3(0.24, 1.42, 1.75);
+
+    vec3 mountain (vec2 at, float down, float high, float up, float t, float wet, vec4 place, float mist) {
+        // how steeply its face runs down to one side; the ridge between two faces wanders on its way down from the summit
+        float x = at.x * frame.x, sway = 0.014 * place.y * (sin(6.0 * down + 6.0 * place.x + 2.0 * x) + 0.5 * sin(15.0 * down + 17.0 * place.x - 3.0 * x)) * smoothstep(0.0, 0.12, down);
+        float v = texture2D(uRanges, vec2(at.x + sway / frame.x, at.y)).b * 2.0 - 1.0, steep = v / (1.004 - abs(v));
+        // on the mountain itself: along the range, and down from the crest; whatever is painted runs down either flank, fanning out from the summits
+        float fall = steep / (1.0 + 0.8 * abs(steep)), lit = steep / (0.7 + abs(steep));        // the light comes from the left: lit is 1 on a face towards it
+        vec2 q = vec2(x, down) / place.y + place.xw, s = q + vec2(0.75 * fall * down / (1.0 + 1.2 * down) / place.y, 0.0);
+        vec4 broad = texture2D(uBrush, s * vec2(1.1, 0.75)), fine = texture2D(uBrush, s * vec2(2.1, 3.4) + 0.31);
+        float tall = high + 0.05;
+        // folds: ridge behind ridge down the slope, each dark along its own crest and thinning out below it
+        float fold = down / (0.05 + 0.24 * tall) + 1.5 * (broad.b - 0.5) * smoothstep(0.0, 0.05, down), n = floor(max(fold, 0.0)), k = fract(max(fold, 0.0));
+        float folds = exp(-2.4 * k) * smoothstep(0.0, 0.05, k) * exp(-0.55 * n) * step(0.5, n);
+        // a wash that thins out down the slope, deeper on the side away from the light
+        float wash = exp(-down / (0.38 * tall)) * (0.34 + 0.66 * broad.r) * (0.96 - 0.54 * lit);
+        // dry strokes that model the rock; the lower the hill and the farther off, the fewer
+        float strokes = smoothstep(0.45, 0.95, fine.g) * smoothstep(0.0, 0.02, down) * exp(-down / (0.5 * tall)) * (0.9 - 0.45 * lit) * smoothstep(0.03, 0.22, high);
+        // the line of the crest, swelling and thinning like a brush's
+        float line = exp(-down / (0.0014 + 0.0032 * fine.r * (1.0 - 0.6 * t) * (1.0 - 0.4 * lit))) * (0.40 + 0.55 * broad.r);
+        float d = (wash + (0.34 * strokes + 0.55 * folds * smoothstep(0.03, 0.22, high)) * (1.0 - 0.8 * t) + 0.75 * line) * (1.0 + 0.45 * wet);
+        // its foot is lost in the mist, which lies unevenly; and what drifts in front of it hides more of it the farther off it is
+        d *= smoothstep(-0.02, 0.15 - 0.06 * t, up + 0.12 * (broad.r - 0.5)) * exp(-mist * (0.5 + 2.2 * t));
+        d *= mix(1.0, 0.26, pow(t, 0.75)) * frame.z;
+        vec3 ink = mix(near, far, t);
+        ink = mix(ink, stain, 0.75 * smoothstep(0.40, 0.72, texture2D(uBrush, q * 0.23 + 0.7).r) * (1.0 - 0.7 * t));
+        d = min(d, 1.7);
+        if (night.x == 0.0) return exp(-d * ink);
+        // by night the ink is light on a black sheet: silver, brightest on the crests, or the colours of a film of oil
+        float shine = 1.0 - exp(-1.5 * d * d - 0.25 * d);
+        vec3 film = 0.5 + 0.5 * cos(6.2831853 * (0.7 * down / tall + 1.5 * broad.r + 0.16 * lit + 0.35 * t + vec3(0.0, 0.33, 0.67)));
+        vec3 light = mix(vec3(0.80, 0.87, 0.97), 0.25 + 1.05 * film, night.y);
+        return mix(light, light * 1.6 * exp(-0.55 * ink), night.z) * shine * (1.0 + 0.5 * line + 0.5 * wet);
+    }
+
+    void main () {
+        vec4 sheet = texture2D(uSheet, vUv);
+        vec2 uv = vUv;
+        float shown = 1.0, glitter = 0.0;
+        if (water.x > 0.0) {
+            // a lake in front of the land, and the land once more in it, upside down: broken up by the ripples, the more the nearer they are, and paler
+            float deep = max(water.x - vUv.y, 0.0) / water.x;
+            uv.y = abs(vUv.y - water.x) / water.y;
+            if (vUv.y < water.x) {
+                vec2 q = vec2(vUv.x * frame.x, 1.0 / (0.12 + deep));
+                float swell = texture2D(uBrush, q * vec2(0.55, 0.30) + vec2(0.0, water.z)).r - 0.47, fine = texture2D(uBrush, q * vec2(1.7, 0.95) + vec2(0.3, 2.0 * water.z)).r - 0.47;
+                uv += vec2(0.020 / frame.x, 0.085) * (swell + 0.6 * fine) * (0.25 + deep) * (0.7 + water.w);
+                uv.y = max(uv.y, 0.0);
+                shown = (0.72 - 0.42 * deep) * (1.0 - 0.8 * smoothstep(0.10, 0.17, fine + 0.10 * deep)) * smoothstep(0.0, 0.02, deep);
+                // and a path of light under the sun
+                float side = (vUv.x - sun.x) * frame.x / (sun.z * (0.8 + 0.9 * deep));
+                glitter = sun.w * exp(-side * side) * smoothstep(-0.02, 0.09, fine + 0.6 * swell) * smoothstep(0.0, 0.08, deep) * (1.0 - 0.6 * deep);
+            }
+        }
+        float x = uv.x * frame.x, left = 1.0;
+        float mist = frame.w * texture2D(uMist, uv).r * (0.55 + 0.9 * texture2D(uBrush, vec2(x, uv.y * 1.6) * 0.42 + drift).r);
+        vec3 sum = vec3(0.0);
+        for (int i = 0; i < ${LAND.RANGES}; i++) {
+            vec4 r = range[i], h = texture2D(uRanges, vec2(uv.x, r.w));
+            float high = (h.r + h.g / 255.0) * ${LAND.TALLEST.toFixed(1)} * r.y, down = r.x + high - uv.y, v = h.b * 2.0 - 1.0, steep = v / (1.004 - abs(v));
+            float a = clamp(0.5 + down / (frame.y * sqrt(1.0 + steep * steep)), 0.0, 1.0) * place[i].z;
+            if (a <= 0.0) continue;
+            sum += left * a * mountain(vec2(uv.x, r.w), max(down, 0.0), high, uv.y - r.x, clamp(r.z, 0.0, 1.0), h.a, place[i], mist);
+            left *= 1.0 - a;
+            if (left < 0.01) break;
+        }
+        if (left > 0.0) {
+            // the sky: paper, the sun when it is up, and wild geese going by
+            vec2 q = (uv - sun.xy) * vec2(frame.x, water.y);
+            float geese = 0.0;
+            for (int i = 0; i < ${LAND.GEESE}; i++) {
+                vec4 g = goose[i];
+                vec2 p = (uv - g.xy) * vec2(frame.x, water.y) / g.z;
+                float u = abs(p.x);
+                if (u < 1.0 && abs(p.y) < 1.4) geese = max(geese, clamp(0.5 + (0.03 + 0.12 * (1.0 - u) * (1.0 - u) - 0.8 * abs(p.y - u * (g.w + 0.5 * (1.0 - u)))) * g.z / frame.y, 0.0, 1.0));
+            }
+            float off = length(q) - sun.z * (1.0 + 0.05 * (sheet.b - 0.5) + 0.02 * (sheet.r - 0.5));
+            float disc = clamp(0.5 - off / (frame.y * 1.6), 0.0, 1.0) * sun.w * exp(-mist);
+            if (night.x == 0.0) sum += left * exp(-CINNABAR * (0.85 + 0.35 * sheet.r) * disc - near * 0.7 * geese);
+            else sum += left * mix(vec3(0.98, 0.95, 0.86) * (0.80 + 0.35 * sheet.b) * disc + vec3(0.10, 0.12, 0.16) * exp(-4.0 * max(off, 0.0) / sun.z) * sun.w * (1.0 - disc), vec3(0.42, 0.46, 0.52) * (1.0 - 0.9 * disc), geese);      // the moon
+        }
+        gl_FragColor = vec4(night.x == 0.0 ? SHEET * (0.965 + 0.05 * sheet.g) * (0.985 + 0.03 * sheet.r) * mix(vec3(1.0), sum, shown) * exp(-CINNABAR * 0.75 * glitter)
+                                           : (vec3(0.026, 0.029, 0.036) + sum * shown + vec3(0.55, 0.56, 0.53) * glitter) * (0.93 + 0.12 * sheet.g), 1.0);
+    }
+`;
+
+const landPrograms = { state: 'none' };
+function landReady () { return programsReady(landPrograms, landVertexSource, { brush: landBrushSource, land: landSource }); }
+// Whether the picture is the landscape; and whether it is night there: CHROME and OIL draw it in light on black.
+function landShows () { return !!land && land.on && landReady(); }
+function landNight () { return !!SURFACES[config.MATERIAL]; }
+
+// The inks of the palette (see near, far and stain in landSource). MONO: black; SINGLE: black with a breath of the hue,
+// which grows with the distance; FULL: the mineral blue and green of the old court painters.
+function landInk () {
+    const take = (r, g, b) => [-Math.log(r / 0.953), -Math.log(g / 0.925), -Math.log(b / 0.863)];
+    if (PALETTE.mode === 'MONO') return [take(0.10, 0.098, 0.10), take(0.13, 0.13, 0.135), take(0.12, 0.12, 0.125)];
+    if (PALETTE.mode === 'FULL') return [take(0.05, 0.17, 0.32), take(0.14, 0.30, 0.42), take(0.08, 0.34, 0.27)];
+    const tint = (s, v) => { const c = HSVtoRGB(((PALETTE.singleHue % 1) + 1) % 1, s, v); return take(c.r, c.g, c.b); };
+    return [tint(0.10, 0.10), tint(0.36, 0.22), tint(0.58, 0.34)];
+}
+
+// The mist: what is in the fluid, on a small sheet and blurred, for it has no edges.
+function landMist (L) {
+    const { width, height } = getResolution(64);
+    if (!L.mist || L.mist.width !== width || L.mist.height !== height) {
+        for (const f of [L.mist, L.mistToo]) releaseTarget(f);
+        [L.mist, L.mistToo] = [0, 1].map(() => createFBO(width, height, ext.formatRGBA.internalFormat, ext.formatRGBA.format, ext.halfFloatTexType, ext.supportLinearFiltering ? gl.LINEAR : gl.NEAREST));
+    }
+    copyProgram.bind();
+    gl.uniform1i(copyProgram.uniforms.uTexture, dye.read.attach(0));
+    blit(L.mist);
+    blur(L.mist, L.mistToo, 3);
+    return L.mist;
+}
+
+const landPace = newPace();
+const landRange = new Float32Array(LAND.RANGES * 4), landPlace = new Float32Array(LAND.RANGES * 4), landGeese = new Float32Array(LAND.GEESE * 4);
+function drawLand (target) {
+    const L = land, n = LAND.RANGES, width = target == null ? gl.drawingBufferWidth : target.width, height = target == null ? gl.drawingBufferHeight : target.height;
+    gl.disable(gl.BLEND);
+    if (!L.brush) {
+        L.brush = createFBO(LAND.BRUSH, LAND.BRUSH, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+        gl.useProgram(landPrograms.brush.program);
+        blit(L.brush);
+    }
+    const sheet = paperSheet(width, height), mist = landMist(L);
+    landRows(L);
+    gl.activeTexture(gl.TEXTURE0);
+    if (!L.texture) {
+        L.texture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, L.texture);
+        for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, L.texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, LAND.COLUMNS, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, L.bytes);
+    L.ranges.forEach((range, i) => {
+        const t = (i - L.travel) / (n - 1), zoom = landZoom(t);
+        landRange.set([landFoot(t), landTall(t), t, (i + 0.5) / n], i * 4);
+        landPlace.set([(0.5 - 0.5 / zoom + range.shift) * L.aspect + range.from * 7, zoom, range.show * stepUp(-0.125, -0.10, t), range.from * 3], i * 4);
+    });
+    const { program, uniforms: u } = landPrograms.land, ink = landInk(), sun = L.sun;
+    gl.useProgram(program);
+    gl.uniform1i(u.uRanges, 0);
+    gl.uniform1i(u.uBrush, L.brush.attach(1));
+    gl.uniform1i(u.uSheet, sheet.attach(2));
+    gl.uniform1i(u.uMist, mist.attach(3));
+    gl.uniform4fv(u['range[0]'], landRange);
+    gl.uniform4fv(u['place[0]'], landPlace);
+    gl.uniform4f(u.frame, width / height, 1 / height, config.BRIGHTNESS, dyeGain());
+    // (above a lake everything is drawn together: what is in the sky has to come down with it)
+    const lake = config.COMPOSITION === 'MIRROR', aspect = width / height, high = y => lake ? (y - LAND.SHORE) / LAND.ABOVE : y;
+    gl.uniform4f(u.water, lake ? LAND.SHORE : 0, lake ? LAND.ABOVE : 1, L.ripple, L.stirred);
+    gl.uniform4f(u.sun, sun.x, high(0.62 + 0.24 * sun.up), 0.062 * Math.min(1, 0.6 + 0.4 * aspect), Math.min(1, sun.up * 1.6));
+    L.geese.forEach((g, k) => {
+        const back = Math.ceil(k / 2), side = k % 2 ? 1 : -1, K = L.skein;
+        landGeese.set([K.at - K.way * (0.036 * back + 0.005 * side) / Math.max(1, aspect) * 1.6, high(K.high + 0.015 * back * side - 0.012 * back - 0.008 * g.tip), k < K.size ? 0.0185 - 0.0010 * back : 0.0001, g.tip], k * 4);
+    });
+    gl.uniform4fv(u['goose[0]'], landGeese);
+    gl.uniform2f(u.drift, L.drift, 0.21 * L.drift);
+    gl.uniform3f(u.night, landNight() ? 1 : 0, config.MATERIAL === 'OIL' ? 1 : 0, config.MATERIAL_TINT);
+    gl.uniform3fv(u.near, ink[0]);
+    gl.uniform3fv(u.far, ink[1]);
+    gl.uniform3fv(u.stain, ink[2]);
+    blit(target);
 }
 
 // The rigs RANDOM and MIX play (see RIGS). Those drawn round the middle of the screen go one at
@@ -6656,14 +7162,84 @@ const RIGS = {
             }
         },
     },
+    // ---------------------------------------------------------------- SHANSHUI
+    // Mountains in ink on paper (see LANDSCAPE). A kick draws one up out of the near ranges and sends a wave
+    // along all of them; a snare puts up a group of steep pillars farther back. The farthest summits are the
+    // notes, low ones to the left and high ones to the right, so a melody runs along the skyline. What is
+    // sustained lifts the ground: the bass in front, the treble far off. On the drop the highest mountain of
+    // all rises in the middle distance, and a red sun behind it. In the valleys lies mist: it gathers where the
+    // music is quiet, and every mountain that rises pushes it aside.
+    SHANSHUI: {
+        init: () => ({ own: 1, n: 0, side: 1, at: 0.5, kick: null, wave: null, notes: [], drop: 0 }),
+        frame (c) {
+            const { R, S, F, r } = c, L = landscape(), P = L.play, near = [1, 2, 0, 3];
+            P.low = Math.max(P.low, c.level(R.low.level)); P.mid = Math.max(P.mid, c.level(R.mid.level)); P.high = Math.max(P.high, c.level(R.high.level));
+            P.loud = Math.max(P.loud, c.seen); P.kick = Math.max(P.kick, Math.min(1.2, R.low.env));
+            const low = c.arrive(R.low), hat = c.arrive(R.high);
+            P.hat = Math.max(P.hat, Math.min(1, hat));
+            const foot = i => landFoot(i / (LAND.RANGES - 1)), stir = (i, x, h) => {
+                // the mist parts where a mountain rises
+                for (const s of [-1, 1]) splatPush(x + s * 0.09, foot(i) + 0.05, s * F * 0.2 * h, F * 0.04 * h, r * 14);
+            };
+
+            if (R.low.struck) {
+                const i = near[S.n % 4], x = (0.24 + S.n * 0.618034) % 1;
+                S.n++;
+                S.at = i ? 0.05 + 0.9 * x : x < 0.5 ? 0.5 * x : 1 - 0.5 * (1 - x);          // the nearest keep to the sides, or there would be nothing to see behind them
+                S.kick = landRaise(i, S.at, 0.30 + 0.12 * Math.random(), 0);
+                S.wave = landWave(i, S.at, 0);
+                S.range = i;
+            }
+            if (low > 0 && S.kick) {
+                const h = c.hit(R.low.strength);
+                S.kick.high = S.kick.unit * Math.min(1.35, 0.22 + 0.62 * h);
+                S.wave.strong = Math.min(1.3, h);
+                stir(S.range, S.at, low);
+            }
+            if (R.snare > 0) {
+                const h = c.hit(R.snare), i = 4 + (S.n % 2), x = 0.06 + 0.88 * ((S.at + 0.42 + 0.16 * Math.random()) % 1);
+                landRaise(i, x, 0.19 + 0.06 * Math.random(), Math.min(1.3, 0.40 + 0.5 * h), { pillars: true, quick: 2.4, soft: 0.26, stand: 1.3, sink: 0.7 });
+                landWave(i, x, 0.5 * Math.min(1.3, h));
+                stir(i, x, 0.6 * h);
+            }
+            if (R.tones) R.tones.forEach((tone, k) => {
+                if (!(tone.hit > 0)) return;
+                let m = S.notes[k];
+                if (!m || !L.ranges.some(g => g.hills.includes(m))) m = S.notes[k] = landRaise(6 + k % 3, 0.07 + 0.86 * k / 11, 0.10 + 0.05 * Math.random(), 0, { quick: 1.3, soft: 0.5, stand: 0.9, sink: 0.9 });
+                m.high = Math.max(m.high * 0.7, m.unit * (0.5 + 0.8 * Math.min(1.2, tone.hit)));
+                m.stand = m.age + 0.9;
+            });
+            const own = c.own(2.4);
+            if (own > 0) {
+                const x = (0.3 + S.n++ * 0.618034) % 1;
+                landRaise(near[S.n % 4], 0.05 + 0.9 * x, 0.36, 0.3 + 0.7 * own, { quick: 0.5, soft: 0.9, stand: 3, sink: 2 });
+            }
+            if (R.drop) {
+                const x = S.drop++ % 2 ? 0.63 : 0.37;
+                landRaise(3, x, 0.52, 1.45, { quick: 1.1, soft: 0.32, stand: 7, sink: 3 });
+                landWave(3, x, 1.3);
+                L.sun.x = 1 - x + (x < 0.5 ? 0.08 : -0.08); L.sun.left = 16;
+                for (let k = 0; k < 6; k++) stir(1 + k, k % 2 ? 0.25 : 0.75, 0.9 * c.punch);
+            }
+
+            // the mist: three banks of it drift in the valleys, thicker where there is less to hear, on a light wind
+            const thick = (0.22 + 0.30 * (1 - c.seen)) * c.step;
+            for (let k = 0; k < 3; k++) {
+                const i = [1.6, 3.4, 5.6][k], x = 0.5 + 0.55 * Math.sin(c.t * (0.13 + 0.04 * k) + k * 2.1), v = thick * [0.12, 0.16, 0.12][k];
+                dotDye(x, foot(i) + 0.06, { r: v, g: v, b: v }, r * 14);
+                splatPush((c.t * 0.07 + k * 0.37) % 1, foot(i) + 0.05, F * 0.018 * c.step, 0, r * 8);
+            }
+        },
+    },
 };
 
 // ============================================================
 // AUTOPLAY — a VJ that never tires. It changes the whole scene — mode,
 // filter, material, composition — on the beat: every four bars (on the sixteenth
 // kick), at once on a drop, and on a timer when there is no beat to follow. Picking
-// any of them by hand takes the controls back. It leaves the paper alone: a sheet
-// lighting up in a dark room is something to choose, not to be surprised by.
+// any of them by hand takes the controls back. It leaves the paper alone, and shows the
+// mountains only by night: a sheet lighting up in a dark room is something to choose, not
+// to be surprised by.
 // ============================================================
 const AUTOPLAY = { on: false, since: 0, kicks: 0, last: 0, solid: null };
 // the filters it uses, and the intensity and scale each looks best at
@@ -6674,7 +7250,10 @@ const AUTOPLAY_FILTERS = {
 };
 
 function autoplayScene () {
-    applyPreset(pickOne(Object.keys(PRESETS), [currentPresetName]));
+    const m = Math.random();
+    config.MATERIAL = m < 0.6 ? 'DEFAULT' : m < 0.8 ? 'CHROME' : 'OIL';
+    applyMaterial();
+    applyPreset(pickOne(Object.keys(PRESETS), [currentPresetName, config.MATERIAL === 'DEFAULT' ? 'SHANSHUI' : null]));
     if (Math.random() < 0.5) filterState.name = 'NONE';         // half the time, the picture as it is
     else {
         const name = pickOne(Object.keys(AUTOPLAY_FILTERS), [filterState.name]);
@@ -6683,9 +7262,6 @@ function autoplayScene () {
         if (isGlassFilter(name)) loadGlassPreset(name);
     }
     applyFilter();
-    const m = Math.random();
-    config.MATERIAL = m < 0.6 ? 'DEFAULT' : m < 0.8 ? 'CHROME' : 'OIL';
-    applyMaterial();
     const k = Math.random();
     config.COMPOSITION = k < 0.6 ? 'PLAIN' : k < 0.8 ? 'MIRROR' : 'PUSH';
     applyComposition();
@@ -6927,6 +7503,23 @@ const PRESETS = {
         BRIGHTNESS: 1,
         HIGHLIGHTS: 0.6,
     },
+    SHANSHUI: {
+        _trajectory: 'SHANSHUI',        // mountains in ink on paper, raised by the drums
+        _palette: { mode: 'SINGLE', singleHue: 0.53, singleRange: 0.06 },     // black ink with a breath of indigo (FULL: mineral blue and green)
+        DENSITY_DISSIPATION: 0.9,       // the fluid is the mist, and lingers
+        VELOCITY_DISSIPATION: 0.8,
+        PRESSURE: 0.8,
+        CURL: 8,
+        SPLAT_RADIUS: 0.3,
+        BLOOM: false,
+        BLOOM_INTENSITY: 0.4,
+        BLOOM_THRESHOLD: 0.5,
+        SUNRAYS: false,
+        SUNRAYS_WEIGHT: 0.5,
+        SHADING: false,
+        BRIGHTNESS: 1,                  // how strong the ink is
+        HIGHLIGHTS: 0.6,
+    },
     MIX: {
         _trajectory: 'MIX',            // two or three effects at once, each in its own colours
         _palette: { mode: 'FULL' },
@@ -7020,6 +7613,7 @@ const STRINGS = {
         'Comet': '流星',
         'Pulse': '脉冲',
         'Bounce': '跳珠',
+        'Shanshui': '山水',
         'Mix': '混合',
         'None': '无',
         'Frost': '磨砂',
@@ -7232,6 +7826,7 @@ const STRINGS = {
         'COMET': '流星',
         'PULSE': '脉冲',
         'BOUNCE': '跳珠',
+        'SHANSHUI': '山水',
         'Band threshold': '频段阈值',
         'Splat force': '喷溅力度',
         'Volume gain': '音量增益',
@@ -7295,15 +7890,15 @@ const STRINGS = {
         'Canvas background color. Tip: pure black (#000000) makes additive colors pop the most.':
             '画面背景色。提示:纯黑 (#000000) 让叠加颜色最鲜明。',
 
-        'How the dye is turned into a picture. DEFAULT = glowing pigment (uses Shading, Bloom and Sunrays). CHROME = liquid metal: density becomes a surface that mirrors a studio environment. OIL = oil slick: iridescent interference colors follow the film thickness. CHROME and OIL ignore Shading, Bloom and Sunrays. PAPER = ink on xuan paper: the more dye, the more ink; Brightness sets how heavy it is. All of them combine with any filter and composition.':
-            '染料如何变成画面。默认 = 发光颜料(使用着色、泛光和光线)。液态铬 = 液态金属:密度变成反射摄影棚环境的表面。油膜 = 浮油:彩虹干涉色随膜厚变化。液态铬和油膜会忽略着色、泛光和光线。宣纸 = 宣纸上的彩墨:染料越多,墨越浓;用「亮度」调墨的浓淡。它们都可以与任意滤镜和构图叠加。',
+        'How the dye is turned into a picture. DEFAULT = glowing pigment (uses Shading, Bloom and Sunrays). CHROME = liquid metal: density becomes a surface that mirrors a studio environment. OIL = oil slick: iridescent interference colors follow the film thickness. CHROME and OIL ignore Shading, Bloom and Sunrays. PAPER = ink on xuan paper: the more dye, the more ink; Brightness sets how heavy it is. All of them combine with any filter and composition. SHANSHUI is on paper anyway; CHROME and OIL make it night there: mountains of silver, or of an oil film, under the moon.':
+            '染料如何变成画面。默认 = 发光颜料(使用着色、泛光和光线)。液态铬 = 液态金属:密度变成反射摄影棚环境的表面。油膜 = 浮油:彩虹干涉色随膜厚变化。液态铬和油膜会忽略着色、泛光和光线。宣纸 = 宣纸上的彩墨:染料越多,墨越浓;用「亮度」调墨的浓淡。它们都可以与任意滤镜和构图叠加。山水本来就画在宣纸上；选液态铬或油膜时那里入夜：月下的银色山峦，或是泛着油彩的山。',
         'CHROME / OIL only. How strongly density differences tilt the surface. 0 = flat mirror, higher = deeper ripples and sharper highlights.':
             '仅液态铬 / 油膜。密度差异使表面倾斜的程度。0 = 平面镜,越高 = 起伏越深、高光越锐利。',
         'CHROME / OIL only. How much of the palette color the surface keeps. 0 = pure silver / pure interference colors, 1 = fully tinted by the dye.':
             '仅液态铬 / 油膜。表面保留多少调色板颜色。0 = 纯银色 / 纯干涉色,1 = 完全染上染料的颜色。',
 
-        'How the picture is laid out. PLAIN = as the mode draws it. MIRROR = seen through a kaleidoscope that turns slowly. PUSH = you fly into it: the whole picture keeps growing towards you, faster on every kick. Works with every mode, material and filter.':
-            '画面怎样铺在屏幕上。原样 = 模式本来的样子。镜像 = 透过一个慢慢转动的万花镜看。向前推进 = 朝画面里飞:整个画面不断迎面放大,每个底鼓都会快一下。可与任意模式、材质和滤镜叠加。',
+        'How the picture is laid out. PLAIN = as the mode draws it. MIRROR = seen through a kaleidoscope that turns slowly. PUSH = you fly into it: the whole picture keeps growing towards you, faster on every kick. Works with every mode, material and filter. In SHANSHUI, MIRROR is a lake in front of the mountains, and PUSH walks into them.':
+            '画面怎样铺在屏幕上。原样 = 模式本来的样子。镜像 = 透过一个慢慢转动的万花镜看。向前推进 = 朝画面里飞:整个画面不断迎面放大,每个底鼓都会快一下。可与任意模式、材质和滤镜叠加。在山水里,镜像是山前的一片湖,向前推进是往山里走。',
         'MIRROR only. How many times the picture repeats round the middle, each time with its mirror image.':
             '仅镜像。画面绕中心重复多少次,每次都带着自己的镜像。',
         'How fast the mirrors turn, or how fast the picture comes towards you. 0 = the mirrors stand still / nothing moves.':
@@ -7334,8 +7929,8 @@ const STRINGS = {
         'Extra Gaussian blur layered on top of the displaced canvas. 0 = sharp glass, 2+ = thick frosted look. Mostly used by MOLTEN; great companion to all glass modes.':
             '叠加在位移后画面之上的额外高斯模糊。0 = 锐利玻璃,2+ = 厚磨砂感。主要用于熔融效果,也适合所有玻璃模式。',
 
-        'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = drops falling into a pond on the beat, their rings spreading and crossing. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare. BOUNCE = drops that leap out of a ring of liquid, each at its own pace and for its own notes.':
-            '喷溅遵循的路径。随机 = 每两小节在节拍上换一种效果。混合 = 两三种效果同时出现,每四小节换掉其中一种；有多路音源时，可在「音源」里给每一路指定自己的效果。锚点 = 固定锚点。利萨如 = 编织闭合曲线。轨道 = 同心环。正弦波 = 水平轨道。烟雾 = 鼓点点燃的烟柱。墨色 = 踩着节拍写下的笔触。彩虹 = 每个底鼓升起一道彩虹,军鼓点亮一束棱镜光。水母 = 随底鼓游动的水母。涟漪 = 随节拍落进池塘的水滴，一圈圈涟漪扩散、交错。漩涡 = 每个底鼓卷入一条新旋臂的星系。万花筒 = 随节拍一圈圈画出的曼陀罗。流星 = 流星雨,每个底鼓一颗流星。脉冲 = 底鼓向外推出圆环,军鼓向内收拢。跳珠 = 从液体环里拔起的液滴，各有各的节奏，也各应各的音高。',
+        'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = drops falling into a pond on the beat, their rings spreading and crossing. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare. BOUNCE = drops that leap out of a ring of liquid, each at its own pace and for its own notes. SHANSHUI = mountains in ink on paper: a near one rises on every kick, steep pillars on the snare, and the notes are the summits on the skyline.':
+            '喷溅遵循的路径。随机 = 每两小节在节拍上换一种效果。混合 = 两三种效果同时出现,每四小节换掉其中一种；有多路音源时，可在「音源」里给每一路指定自己的效果。锚点 = 固定锚点。利萨如 = 编织闭合曲线。轨道 = 同心环。正弦波 = 水平轨道。烟雾 = 鼓点点燃的烟柱。墨色 = 踩着节拍写下的笔触。彩虹 = 每个底鼓升起一道彩虹,军鼓点亮一束棱镜光。水母 = 随底鼓游动的水母。涟漪 = 随节拍落进池塘的水滴，一圈圈涟漪扩散、交错。漩涡 = 每个底鼓卷入一条新旋臂的星系。万花筒 = 随节拍一圈圈画出的曼陀罗。流星 = 流星雨,每个底鼓一颗流星。脉冲 = 底鼓向外推出圆环,军鼓向内收拢。跳珠 = 从液体环里拔起的液滴，各有各的节奏，也各应各的音高。山水 = 宣纸上的水墨山水：每个底鼓拔起一座近山，军鼓立起一丛奇峰，旋律是天边的远山。',
         'Frequency bands quieter than this are ignored. Raise to filter background noise (room hum, faint mic pickup).':
             '低于此阈值的频段会被忽略。调高以过滤背景噪声(房间嗡嗡声、微弱的麦克风拾音)。',
         'How hard each frame pushes the fluid. Higher = more violent motion. The main "intensity" knob.':
@@ -7484,7 +8079,7 @@ const PANEL_SCHEMA = [
         items: [
             { type: 'select', label: 'Material',
               options: MATERIALS,
-              tip: 'How the dye is turned into a picture. DEFAULT = glowing pigment (uses Shading, Bloom and Sunrays). CHROME = liquid metal: density becomes a surface that mirrors a studio environment. OIL = oil slick: iridescent interference colors follow the film thickness. CHROME and OIL ignore Shading, Bloom and Sunrays. PAPER = ink on xuan paper: the more dye, the more ink; Brightness sets how heavy it is. All of them combine with any filter and composition.',
+              tip: 'How the dye is turned into a picture. DEFAULT = glowing pigment (uses Shading, Bloom and Sunrays). CHROME = liquid metal: density becomes a surface that mirrors a studio environment. OIL = oil slick: iridescent interference colors follow the film thickness. CHROME and OIL ignore Shading, Bloom and Sunrays. PAPER = ink on xuan paper: the more dye, the more ink; Brightness sets how heavy it is. All of them combine with any filter and composition. SHANSHUI is on paper anyway; CHROME and OIL make it night there: mountains of silver, or of an oil film, under the moon.',
               get: materialName,
               set: v => { config.MATERIAL = v; applyMaterial(); } },
             { type: 'range', label: 'Relief', min: 0, max: 12, step: 0.1,
@@ -7500,7 +8095,7 @@ const PANEL_SCHEMA = [
         items: [
             { type: 'select', label: 'Composition',
               options: COMPOSITIONS,
-              tip: 'How the picture is laid out. PLAIN = as the mode draws it. MIRROR = seen through a kaleidoscope that turns slowly. PUSH = you fly into it: the whole picture keeps growing towards you, faster on every kick. Works with every mode, material and filter.',
+              tip: 'How the picture is laid out. PLAIN = as the mode draws it. MIRROR = seen through a kaleidoscope that turns slowly. PUSH = you fly into it: the whole picture keeps growing towards you, faster on every kick. Works with every mode, material and filter. In SHANSHUI, MIRROR is a lake in front of the mountains, and PUSH walks into them.',
               get: compositionName,
               set: v => { config.COMPOSITION = v; applyComposition(); } },
             { type: 'range', label: 'Mirrors', min: 2, max: 12, step: 1,
@@ -7571,8 +8166,8 @@ const PANEL_SCHEMA = [
         title: 'Audio → Fluid',
         items: [
             { type: 'select', label: 'Trajectory',
-              options: ['RANDOM', 'MIX', 'ANCHORS', 'LISSAJOUS', 'ORBIT', 'SINE_WAVE', 'SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE', 'BOUNCE'],
-              tip: 'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = drops falling into a pond on the beat, their rings spreading and crossing. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare. BOUNCE = drops that leap out of a ring of liquid, each at its own pace and for its own notes.',
+              options: ['RANDOM', 'MIX', 'ANCHORS', 'LISSAJOUS', 'ORBIT', 'SINE_WAVE', 'SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE', 'BOUNCE', 'SHANSHUI'],
+              tip: 'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = drops falling into a pond on the beat, their rings spreading and crossing. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare. BOUNCE = drops that leap out of a ring of liquid, each at its own pace and for its own notes. SHANSHUI = mountains in ink on paper: a near one rises on every kick, steep pillars on the snare, and the notes are the summits on the skyline.',
               get: () => currentTrajectory, set: v => currentTrajectory = v },
             { type: 'toggle', label: 'Surround',
               tip: 'Lays the picture out the way the sound is: the main picture in the middle, full size, and a smaller one at each side of it, mirror images of each other (on an upright screen: at the top and the bottom). The middle of the mix stays in the middle; what is more on the left or the right is drawn at that side; what is wide is drawn at both. When the whole sound moves to one side the main picture moves with it, and with nothing in the middle (a player on each side) the two sides share the screen. Surround spread plays the middle on the sides too, so a mono source fills the stage. Each source can be placed by hand with its Pan, in Sources.',
