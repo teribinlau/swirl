@@ -8217,8 +8217,9 @@ function washBegin ({ changes, from, seconds }) {
     // where it comes from: a point, and how far from that it begins
     const wide = canvas.width / canvas.height, edges = { LEFT: [-1.1, 0.5], RIGHT: [wide + 1.1, 0.5], TOP: [wide / 2, 2.1], BOTTOM: [wide / 2, -1.1], MIDDLE: [wide / 2, 0.5] };
     let [x, y] = edges[from] || edges[pickOne(wide > 1 ? ['LEFT', 'RIGHT', 'LEFT', 'RIGHT', 'TOP', 'BOTTOM'] : ['TOP', 'BOTTOM', 'TOP', 'BOTTOM', 'LEFT', 'RIGHT'])], start = from === 'MIDDLE' ? 0 : 1.1;
-    if (from && from.getBoundingClientRect) {
-        const b = from.getBoundingClientRect(), c = canvas.getBoundingClientRect();
+    const b = from && from.getBoundingClientRect && from.getBoundingClientRect();
+    if (b && b.width) {             // (or it is a button that is hidden)
+        const c = canvas.getBoundingClientRect();
         x = Math.min(wide, Math.max(0, (b.left + b.width / 2 - c.left) / c.height)); y = Math.min(1, Math.max(0, 1 - (b.top + b.height / 2 - c.top) / c.height)); start = 0;
     }
     const corners = [[0, 0], [wide, 0], [0, 1], [wide, 1]], far = (px, py) => Math.hypot(px - x, py - y), middle = Math.atan2(0.5 - y, wide / 2 - x);
