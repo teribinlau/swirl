@@ -64,6 +64,7 @@ let config = {
     COMPOSITION_SPEED: 1,     // how fast the mirrors turn / how fast the picture comes nearer
     MIRRORS: 6,               // MIRROR: how many times the picture repeats round the middle (each time with its mirror image)
     WASH: true,               // whether a new scene flows in over the old one, and lands on the beat (see WASH)
+    BUILD_UP: 0.8,            // how much the picture draws itself together before a drop, 0..1 (see BUILD-UP)
 }
 
 function pointerPrototype () {
@@ -1047,9 +1048,11 @@ function stepComposition (dt) {
     const C = composition, audio = window.__audio, R = audio && audio.ready && audio.mainRhythm;
     const speed = config.COMPOSITION_SPEED, kick = R ? Math.min(1.2, R.low.env) : 0, on = config.COMPOSITION === 'PUSH';
     C.turned = (C.turned + MIRROR.TURN * speed * dt) % (2 * Math.PI);
-    C.pace = on ? (PUSH.PACE[0] + PUSH.PACE[1] * kick) * speed : 0;
-    C.grow = 1 + C.pace * dt;
-    C.turn = on ? (PUSH.TURN[0] + PUSH.TURN[1] * kick) * speed * dt : 0;
+    // while the music builds up nothing comes nearer; everything is drawn in towards the middle, and flies apart again after (see BUILD-UP)
+    const G = gathering, held = G ? 1 - 0.9 * G.depth : 1;
+    C.pace = on ? (PUSH.PACE[0] + PUSH.PACE[1] * kick) * speed * held : 0;
+    C.grow = 1 + (C.pace + (G ? G.pace : 0)) * dt;
+    C.turn = (on ? (PUSH.TURN[0] + PUSH.TURN[1] * kick) * speed * held * dt : 0) + (G ? G.turn * dt : 0);
     // what is drawn all the time and fades at one rate settles at a level; fading slower, it climbs to another
     C.level += (config.DENSITY_DISSIPATION - dyeFade() * C.level) * dt;
 }
@@ -1767,6 +1770,7 @@ const liquids = [];
 let land = null;
 let pageLight = false;      // whether the page is dressed for a light picture (see tendPage)
 let washing = null;         // the old picture, while the new one is washing it off (see WASH)
+let gathering = null;       // how far the picture has drawn itself together, while the music builds up (see BUILD-UP)
 
 updateKeywords();
 initFramebuffers();
@@ -1792,6 +1796,7 @@ function update () {
     lastStepDt = config.PAUSED ? 0 : frameTime;
     render(null);
     if (washing) drawWash();
+    if (gathering) drawBuild();
     requestAnimationFrame(update);
 }
 
@@ -5720,7 +5725,7 @@ function liquidDraw (L, target) {
     // its picture on the screen: all of it, or a part of it, which may be a mirror image (see SURROUND)
     const v = view || { x0: 0, y0: 0, w: 1, h: 1 }, tall = unit * v.h, across = unit / look.aspect * v.w;
     const frame = [2 * (v.x0 + v.w * (v.fx ? 1 - look.x : look.x)) - 1, 2 * (v.y0 + v.h * (v.fy ? 1 - look.y : look.y)) - 1, (v.fx ? -2 : 2) * across, (v.fy ? -2 : 2) * tall];
-    const spin = L.turn + L.drift, round = 1 + 0.35 * L.pump, surface = SURFACES[config.MATERIAL] ? config.MATERIAL : 'DEFAULT';
+    const spin = L.turn + L.drift, round = (1 + 0.35 * L.pump) * (1 - 0.48 * (gathering ? gathering.hold : 0)), surface = SURFACES[config.MATERIAL] ? config.MATERIAL : 'DEFAULT';
     const see = (x, y, z) => liquidSee(look, x, y, z);
 
     gl.activeTexture(gl.TEXTURE0);
@@ -5915,7 +5920,7 @@ function landscape () {
             play: { low: 0, mid: 0, high: 0, loud: 0, kick: 0, hat: 0 },
             sun: { x: 0.7, show: 0, up: 0, upV: 0, left: 0 },
             geese: Array.from({ length: LAND.GEESE }, () => ({ tip: 0.3, v: 0, wait: -1, hit: 0 })), skein: { at: -0.2, high: 0.82, way: 1, size: 5, rest: 0 },
-            drift: 0, ripple: 0, stirred: 0, bytes: new Uint8Array(LAND.COLUMNS * LAND.RANGES * 4), texture: null, mist: null, mistToo: null, fed: false, on: false,
+            drift: 0, ripple: 0, stirred: 0, stand: 1, clear: 0, bytes: new Uint8Array(LAND.COLUMNS * LAND.RANGES * 4), texture: null, mist: null, mistToo: null, fed: false, on: false,
         };
     }
     land.fed = true;
@@ -5967,10 +5972,13 @@ function landTend () {
 
     // The land goes by, slowly, the near ranges faster than the far ones, and a kick gives it a nudge; or, with PUSH, we walk
     // into it: the ranges come nearer, one after another is passed, and a new one comes up at the far end.
-    const walk = ahead ? composition.pace * 0.55 * dt : 0, pan = (0.004 + 0.010 * P.loud + 0.022 * P.kick) * dt;
+    const walk = ahead ? composition.pace * 0.55 * dt : 0, held = gathering ? gathering.hold : 0, pan = (0.004 + 0.010 * P.loud + 0.022 * P.kick) * (1 - 0.8 * Math.max(0, held)) * dt;
     L.travel += walk;
     if (L.travel >= 1) { L.travel -= 1; L.ranges.shift(); L.ranges.push(newRange()); for (const w of L.waves) w.i--; }
     if (!ahead && L.travel > 0) L.travel = Math.max(0, L.travel - dt * 0.8);
+
+    // before a drop all of them crouch, and leap up together as it comes (see BUILD-UP)
+    L.stand = 1 - (held > 0 ? 0.62 : 0.30) * held;
 
     for (const w of L.waves) { w.from = w.age * 0.95; w.age += dt; w.to = w.age * 0.95; }
     L.waves = L.waves.filter(w => w.age < 1.1);
@@ -6013,6 +6021,9 @@ function landTend () {
     const sun = L.sun;
     sun.left -= dt;
     ease(sun, 'up', 'upV', sun.left > 0 ? 1 : 0, sun.left > 0 ? 3.2 : 0.7, dt);
+    // where the sun comes up the mist lifts for a while
+    const lifts = sun.left > 9;
+    L.clear += ((lifts ? 1 : 0) - L.clear) * (1 - Math.exp(-dt / (lifts ? 0.3 : 3.5)));
     L.drift = (L.drift + 0.012 * dt) % 1;
     L.stirred = Math.max(P.kick, L.stirred * Math.exp(-dt / 0.5));
     L.ripple = (L.ripple + (0.035 + 0.05 * L.stirred) * config.COMPOSITION_SPEED * dt) % 1;
@@ -6036,19 +6047,23 @@ function landRows (L) {
     const N = LAND.COLUMNS, sum = landSum, wet = landWet, last = LAND.OUTLINE;
     L.ranges.forEach((range, i) => {
         const t = (i - L.travel) / (LAND.RANGES - 1), zoom = landZoom(t), low = 0.55 * L.aspect;
+        const room = Math.min(0.97 * LAND.TALLEST, (0.93 - landFoot(t)) / landTall(t)), knee = 0.85 * room;
         for (let k = 0; k < N; k++) {
-            const h = range.rise * landLowAt(range.from + (0.5 + ((k + 0.5) / N - 0.5) / zoom + range.shift) * low);
+            const h = L.stand * range.rise * landLowAt(range.from + (0.5 + ((k + 0.5) / N - 0.5) / zoom + range.shift) * low);
             sum[k] = h * h * h * h; wet[k] = 0;
         }
         for (const m of range.hills) {
             if (m.y < 0.004) continue;
+            // however hard it leaps, its summit stays in the picture: the last bit of the way gets harder and harder
+            let y = m.y * L.stand;
+            if (y > knee) y = knee + (room - knee) * (1 - Math.exp((knee - y) / (room - knee)));
             // a swell at first, rock when it has come to rest; and the higher it is drawn, the slimmer
             const rock = 1 - Math.exp(-m.age / 0.32), stretch = m.high > 0 ? m.y / m.high : 0, fresh = Math.exp(-m.age / 0.7);
             const wide = m.wide / L.aspect * zoom * (1.16 - 0.16 * Math.min(2, stretch)), at = 0.5 + (m.x - range.shift - 0.5) * zoom;
             const from = Math.max(0, Math.ceil((at - wide) * N - 0.5)), to = Math.min(N - 1, Math.floor((at + wide) * N - 0.5));
             for (let k = from; k <= to; k++) {
                 const u = ((k + 0.5) / N - at) / wide, x = (m.back ? 1 - u : 1 + u) * 0.5 * last, j = Math.floor(x), f = x - j;
-                const swell = (1 - u * u) * (1 - u * u), h = m.y * (swell + (m.form[j] + (m.form[j + 1] - m.form[j]) * f - swell) * rock), h4 = h * h * h * h;
+                const swell = (1 - u * u) * (1 - u * u), h = y * (swell + (m.form[j] + (m.form[j + 1] - m.form[j]) * f - swell) * rock), h4 = h * h * h * h;
                 sum[k] += h4; wet[k] += h4 * fresh;
             }
         }
@@ -6298,7 +6313,7 @@ function drawLand (target) {
         landGeese.set([K.at - K.way * (0.036 * back + 0.005 * side) / Math.max(1, aspect) * 1.6, high(K.high + 0.015 * back * side - 0.012 * back - 0.008 * g.tip), k < K.size ? 0.0185 - 0.0010 * back : 0.0001, g.tip], k * 4);
     });
     landPaint(target, {
-        rows: L.texture, sheet, mist, thick: dyeGain(), strong: config.BRIGHTNESS, night: landNight(), ink: landInk(), drift: [L.drift, 0.21 * L.drift],
+        rows: L.texture, sheet, mist, thick: dyeGain() * (1 - 0.65 * L.clear), strong: config.BRIGHTNESS, night: landNight(), ink: landInk(), drift: [L.drift, 0.21 * L.drift],
         water: lake ? [LAND.SHORE, LAND.ABOVE, L.ripple, L.stirred] : [0, 1, 0, 0],
         sun: [sun.x, high(0.62 + 0.24 * sun.up), 0.062 * Math.min(1, 0.6 + 0.4 * aspect), Math.min(1, sun.up * 1.6)],
     });
@@ -7778,7 +7793,7 @@ const RIGS = {
             }
 
             // the mist: three banks of it drift in the valleys, thicker where there is less to hear, on a light wind
-            const thick = (0.22 + 0.30 * (1 - c.seen)) * c.step;
+            const thick = (0.22 + 0.30 * (1 - c.seen) + (gathering ? 0.4 * gathering.depth : 0)) * c.step;
             for (let k = 0; k < 3; k++) {
                 const i = [1.6, 3.4, 5.6][k], x = 0.5 + 0.55 * Math.sin(c.t * (0.13 + 0.04 * k) + k * 2.1), v = thick * [0.12, 0.16, 0.12][k];
                 dotDye(x, foot(i) + 0.06, { r: v, g: v, b: v }, r * 14);
@@ -7792,7 +7807,8 @@ const RIGS = {
 // BAR CLOCK — which beat of the bar it is, for what should fall on its first (see WASH, AUTOPLAY).
 //
 // A BeatClock, and for each of four beats in a row what speaks for it being the first: a snare falls on the
-// second and the fourth, a kick more often on the first than on any other; the chord changes with the bar; and
+// second and the fourth, and so does the clap that lies on top of a kick, which leaves those two brighter than their
+// neighbours; a kick falls more often on the first than on any other; the chord changes with the bar; and
 // after a break the drums come back on the first (Rhythm's drop), which is the surest sign there is. A good
 // guess, not more: music in three has no first beat here, and where nothing tells the beats apart it is one
 // of them, always the same.
@@ -7808,6 +7824,8 @@ class BarClock {
         this.last = null;                       // the beat being played
         this.sound = [0, 1, 2].map(() => new Float32Array(72)); this.frames = 0;    // its spectrum so far, and those of the two before it
         this.change = 0.1;                      // how much one usually differs from the one before the last
+        this.edge = [0, 0, 0, 0];               // what clap, snare and hats sound like just before this beat and as it falls: how much, in how many frames
+        this.bright = 0; this.brights = 0;      // how much brighter it got on the last one, and usually gets
     }
 
     // Whether there is a beat to go by.
@@ -7832,6 +7850,21 @@ class BarClock {
             if (R.drop && t - this.kick > 2.5 * C.beat) signs[place(n)] += 5;
         }
         if (R.low.hit > 0.3) this.kick = t;
+        // the claps
+        if (bytes) {
+            const near = at - n, E = this.edge, from = Math.round(1200 / binHz), to = Math.round(6000 / binHz);
+            if (near > -0.25 && near < 0.2) {
+                let sum = 0;
+                for (let k = from; k < to; k++) sum += RHYTHM_AMP[bytes[k]];
+                E[near < 0 ? 0 : 2] += sum; E[near < 0 ? 1 : 3]++;
+            } else if (E[1] && E[3]) {
+                const bright = Math.max(0, E[2] / E[3] - E[0] / E[1]), back = Math.min(1.5, Math.max(-1.5, (bright - this.bright) / (this.brights || 1e9)));
+                const beat = near >= 0.2 ? n : n - 1;
+                signs[place(beat + 1)] += 0.4 * back; signs[place(beat - 1)] += 0.4 * back; signs[place(beat)] -= 0.4 * back; signs[place(beat + 2)] -= 0.4 * back;
+                this.brights += (Math.max(bright, this.bright) - this.brights) * (this.brights ? 0.12 : 1);
+                this.bright = bright; E.fill(0);
+            }
+        }
         // The chord: a beat sounds unlike the last but one (which had the same drums) where a bar has begun between them, so on its first and its second.
         const beat = Math.floor(at);
         if (beat !== this.last) {
@@ -7864,6 +7897,216 @@ class BarClock {
         const C = this.clock, at = C.at + C.owed, first = this.one % every;
         return (first + every * Math.ceil((at + least / C.beat - first) / every) - at) * C.beat;
     }
+}
+
+// ============================================================
+// BUILD-UP — before a chorus or a drop the music gathers itself, and the picture does so with it: it is drawn
+// in towards the middle and the dark closes round it; and with the first kick everything flies apart again.
+//
+// What is heard as gathering (BuildUp): the kick has stopped, and since then something grows that is not just
+// another chord: rolls come faster than the drums usually do, the drums or the noise get louder, or the sound
+// climbs, as it does with a riser or an opening filter. A break in which nothing grows is only a break. It is over
+// when a kick as big as the others falls on the first beat of a bar, or after a silence, or when the kicks are
+// back to their usual pace: a roll on the toms falls on every beat, and is none of these.
+// ============================================================
+class BuildUp {
+    constructor () {
+        this.tension = 0;                   // how far it has built up, 0..1
+        this.freed = 0;                     // on the frame the drums come back: how far it had
+        this.beats = 0;                     // for how many beats it has been building
+        this.kick = null; this.snare = null;    // how loud those usually get, dB
+        this.known = 0;                     // how many kicks it has heard, up to ten: what has not been there cannot be missed
+        this.last = -1e9;                   // when the last of them fell, s
+        this.gaps = [];                     // the time between them, lately
+        this.struck = -1e9; this.judged = true; this.after = 0; this.hushed = false;    // the low hit being looked at: when, how long after the last one, and whether nothing at all was played before it
+        this.called = -1e9;                 // when Rhythm last called a drop
+        this.loud = true;                   // whether the lows are anywhere near as loud as a kick
+        this.any = -1e9; this.lowest = -1e9;    // the last hit of any kind, and the last low one of some size
+        this.hits = []; this.lows = [];     // when drums (not hats) were struck in the last beats, and which of that was low
+        this.pace = null;                   // how many of them there usually are in a beat
+        this.waiting = 0;                   // since when a kick is back that may be part of a roll
+        this.cell = new Float32Array(5); this.frames = 0;   // what was heard in this tenth of a second: low, body, air (power), and how high it lies
+        this.usual = null;                  // the same as it usually is
+        this.past = [];                     // the tenths since the last kick
+        this.grown = 0;                     // what has grown since, 0 to 1 and more
+    }
+
+    // R: the rhythm it follows. bars: a BarClock that has heard this frame. bytes, binHz: its spectrum.
+    hear (t, dt, R, bars, bytes, binHz) {
+        const { low, mid, high } = R, C = bars.clock, sure = C.sure >= 4, beat = sure ? C.beat : 0.5;
+        // how loud each range is: low, mid, high, bass
+        const amp = RHYTHM_RANGES.map(r => {
+            const from = Math.max(1, Math.round(r.lo / binHz)), to = Math.min(bytes.length - 1, Math.round(r.hi / binHz));
+            let sum = 0;
+            for (let k = from; k <= to; k++) sum += RHYTHM_AMP[bytes[k]];
+            return sum / (to - from + 1);
+        });
+        const dB = a => 20 * Math.log10(Math.max(a, 1e-7)), lows = dB(amp[0]), mids = dB(amp[1]);
+        const lately = (list, long) => { while (list.length && t - list[0] > long) list.shift(); return list.length; };
+        const top = (was, now) => was === null ? now : now > was ? was + (now - was) * (1 - Math.exp(-dt / 0.05)) : was - 0.25 * dt;
+        this.kick = top(this.kick, lows); this.snare = top(this.snare, mids);
+        this.freed = 0;
+
+        // what is struck
+        const big = low.struck && lows > this.kick - 20, quiet = t - this.any > 0.8 * beat;
+        if ((big || (mid.struck && mids > this.snare - 18)) && t - (this.hits[this.hits.length - 1] || 0) > 0.05) this.hits.push(t);
+        if (big) this.lows.push(t);
+        if (big || mid.struck || high.struck) this.any = t;
+        const pace = lately(this.hits, 1.5 * beat) / 1.5, toms = stepUp(0.8, 1.8, lately(this.lows, 1.5 * beat) / 1.5);
+        if (R.drop) this.called = t;
+        this.loud = lows > this.kick - 12;
+        if (low.struck) {
+            this.struck = t; this.judged = false; this.after = t - this.lowest; this.hushed = quiet;
+            if (big) this.lowest = t;
+        }
+
+        // Is that a kick, one as big as the others? (Smaller will do where the kicks had gone missing.)
+        if (!this.judged && t - this.struck > 0.1) this.judged = true;
+        if (!this.judged && lows > this.kick - (t - this.called < 0.07 ? 12 : 7)) {
+            this.judged = true; this.lowest = this.struck;
+            const at = C.at + C.owed - bars.one, phase = at - 4 * Math.floor(at / 4);
+            let back = true;
+            if (this.tension > 0.12 && (this.missing > 0.3 || this.waiting)) {
+                back = !sure || phase < 0.25 || phase > 3.86 || this.hushed || (this.waiting && this.after > 0.85 * beat);
+                if (back) { this.freed = this.tension; this.tension = 0; } else if (!this.waiting) this.waiting = t;
+            } else this.waiting = 0;
+            if (back) this.start(t);
+        }
+        if (this.waiting && t - this.waiting > 4.2 * beat) this.start(t);
+
+        // how long it has been missing, next to the longest it usually pauses
+        const every = Math.min(4 * beat, this.gaps.length >= 3 ? Math.max(...this.gaps) : 2 * beat);
+        this.missing = this.known >= 6 ? stepUp(1.12, 1.55, (t - this.last) / every) : 0;
+
+        this.listen(amp, bytes, binHz, beat, t - this.last > 0.6 * beat, toms);
+        if (this.pace === null && this.known > 5) this.pace = pace;
+        if (this.missing < 0.02) this.pace += (pace - this.pace) * (1 - Math.exp(-dt / 6));
+        const to = this.missing * Math.min(1, this.grown + (this.pace === null ? 0 : 0.65 * stepUp(0.8, 2.2, pace - this.pace)));
+        // it lets go slowly where nothing more grows, more slowly yet in the silence before the drums come, and soon where they never stopped
+        const slow = to > this.tension ? 0.3 : this.missing < 0.5 && !this.waiting ? 0.6 : t - this.any > 0.5 * beat ? 6 : 2.5;
+        this.tension += (to - this.tension) * (1 - Math.exp(-dt / slow));
+        this.beats = this.tension > 0.12 ? this.beats + dt / beat : 0;
+    }
+
+    // A kick: the next passage without one begins here.
+    start (t) {
+        if (t - this.last < 4) this.gaps.push(t - this.last);
+        if (this.gaps.length > 8) this.gaps.shift();
+        this.known = Math.min(10, this.known + 1);
+        this.last = t; this.waiting = 0; this.past.length = 0; this.grown = 0;
+    }
+
+    // What has grown since the last kick: how loud the last beat is, and how high it lies, next to the quietest bar of the
+    // break, a bar being as loud as its loudest beat: chords that come and go do not grow. And only as far as it is the
+    // most there has been, which a voice is not that has only paused. Air there may be more of from the beginning: a roll
+    // of a beat or two has no quiet bar before it, so that is compared with what is usual as well.
+    listen (amp, bytes, binHz, beat, missed, toms) {
+        const cell = this.cell, from = Math.round(250 / binHz), to = Math.min(bytes.length, Math.round(14000 / binHz));
+        cell[0] += amp[0] ** 2; cell[1] += (6 * amp[3]) ** 2 + (105 * amp[1]) ** 2; cell[2] += amp[2] ** 2;
+        for (let k = from; k < to; k++) { const a = RHYTHM_AMP[bytes[k]] / k; cell[3] += a; cell[4] += a * Math.log2(k / from); }
+        if (++this.frames < 6) return;
+        const dB = p => 10 * Math.log10(p + 1e-14), read = (c, n) => [dB(c[0] / n), dB(c[1] / n), dB(c[2] / n), c[4] / (c[3] || 1)];
+        const heard = Float32Array.from(cell, v => v / this.frames);
+        cell.fill(0); this.frames = 0;
+        if (!this.usual) this.usual = heard.slice();
+        else if (this.missing < 0.02) heard.forEach((v, k) => { this.usual[k] += (v - this.usual[k]) * 0.025; });
+        if (!missed) return;
+        const past = this.past, n = Math.max(2, Math.round(beat * 10));
+        past.push(heard);
+        if (past.length > 80 + n) past.shift();
+        if (past.length <= n) return;
+        // the sound of every beat's length of it, one beginning at each tenth of a second
+        const beats = [];
+        for (let i = 0; i + n <= past.length; i++) {
+            const sum = new Float32Array(5);
+            for (let j = i; j < i + n; j++) for (let k = 0; k < 5; k++) sum[k] += past[j][k];
+            beats.push(read(sum, n));
+        }
+        const N = beats.length, now = beats[N - 1], usual = read(this.usual, 1), floor = [this.kick - 22, usual[1] - 12, usual[2] - 10, 0];
+        const skip = Math.min(2 * n, N >> 2), bar = Math.max(1, Math.min(4 * n, (N - skip) >> 1));       // (what rings on from before the break is not its beginning)
+        const more = (k, was = 1e9) => {
+            const at = i => Math.max(floor[k], beats[i][k]), top = (i, m) => { let most = at(i); for (let j = 1; j < m; j++) most = Math.max(most, at(i + j)); return most; };
+            for (let i = skip; i + bar < N || i === skip; i++) was = Math.min(was, top(i, bar));
+            return Math.max(0, at(N - 1) - was - 2 * (top(skip, N - skip) - at(N - 1)));
+        };
+        const louder = Math.max(0.8 * toms * more(0), more(1), more(2, Math.max(usual[2], now[2] - 9)));
+        const higher = Math.max(now[1], now[2] + 10) < usual[1] - 22 ? 0 : more(3);         // (what is left of a sound as it dies away does not count)
+        this.grown = stepUp(2, 8.5, louder) + 0.8 * stepUp(0.1, 0.6, higher);
+    }
+}
+
+const BUILD = {
+    DARK: 0.96, DUSK: [0.62, 0.68, 0.66],   // how much of the light the edges lose at most; and how much of each colour, on paper
+    PULL: 0.85, WIND: 0.30,                 // how fast the picture is drawn in, e-folds a second, and wound up, radians a second
+    FLING: 2.7, SPIN: 1.2, OUT: 0.17,       // how fast it flies apart and unwinds, and in how long that has died to a third, s
+    LIGHT: 0.8, GLEAM: 0.1,                 // how much brighter it is where the light runs out over it; and on paper, which is white already
+};
+// (What is on, or left of it: `gathering`, further up.)
+const build = { ear: new BuildUp(), at: 0, side: 1 };
+
+const buildPrograms = { state: 'none' };
+// What is on the screen times the light that is left there: that is in rgb, plus a where it is more than there was.
+const buildSource = `
+    precision highp float;
+    varying vec2 vUv;
+    uniform vec4 gather;        // how far it has been drawn together; how far out the light has run, and how strong it is
+    uniform vec3 lost;          // how much of each colour goes at the edge
+    uniform vec2 shape;         // the screen, a little rounder than it is
+
+    void main () {
+        float r = length((2.0 * vUv - 1.0) * shape), far = (r - gather.y) / 0.32;
+        float shade = gather.x * (0.20 + 0.80 * smoothstep(mix(1.0, 0.10, gather.x), mix(2.0, 1.30, gather.x), r));
+        vec3 light = (1.0 - shade * lost) * (1.0 + gather.z * exp(-far * far));
+        light += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 160.0;     // (or the shade would show its steps)
+        float more = step(1.004, max(light.r, max(light.g, light.b)));
+        gl_FragColor = vec4(light - more, more);
+    }
+`;
+
+// Once a frame, before anything asks what the rhythm is.
+function buildTend () {
+    const audio = window.__audio, R = audio && audio.ready && audio.mainRhythm, now = performance.now(), dt = Math.min(0.1, (now - build.at) / 1000), E = build.ear, much = config.BUILD_UP;
+    build.at = now;
+    if (!R) E.tension = E.freed = 0;
+    else {
+        wash.bars.hear(now / 1000, R.dt, R, audio.beatData, audio.binToHz);
+        E.hear(now / 1000, R.dt, R, wash.bars, audio.beatData, audio.binToHz);
+        // it knows better than the rhythm what the drop is: after a passage it has followed, and not where the lows only seem loud because all is quiet
+        if (much > 0 && E.known >= 6) R.drop = E.freed > 0.12 || (R.drop && E.loud);
+    }
+    // the longer it goes on the closer it gets: a fill of a bar draws it together little more than half as far as a build-up of four
+    const to = much * E.tension * (0.6 + 0.4 * stepUp(2, 10, E.beats));
+    let G = gathering;
+    if (!G) {
+        if (to < 0.02) return;
+        G = gathering = { depth: 0, hold: 0, holdV: 0, pace: 0, turn: 0, fling: 0, out: 9, side: build.side = -build.side };
+    }
+    if (E.freed && much > 0) { G.fling = G.depth; G.out = 0; } else G.out += dt;
+    G.depth += (to - G.depth) * (1 - Math.exp(-dt / (to > G.depth ? 0.25 : G.out < 1 ? 0.06 : 0.35)));
+    const left = G.fling * Math.exp(-G.out / BUILD.OUT);
+    // the mist in the mountains is no picture that could be drawn together: there it is the mountains that crouch
+    const flat = landShows() ? 0 : 1;
+    G.pace = flat * (BUILD.FLING * left - BUILD.PULL * G.depth);
+    G.turn = flat * G.side * (BUILD.SPIN * left - BUILD.WIND * G.depth);
+    // what a mode draws in shapes of its own holds back like a spring, and shoots past where it was as it is let go
+    const steps = Math.ceil(dt / 0.01), h = dt / steps;
+    for (let i = 0; i < steps; i++) { G.holdV += (190 * (G.depth - G.hold) - 11 * G.holdV) * h; G.hold += G.holdV * h; }
+    if (to === 0 && G.depth < 0.004 && G.out > 1.5 && Math.abs(G.hold) < 0.004) gathering = null;
+}
+
+// Over the finished picture: the dark that has closed round it, and the light that runs out over it when it is let go.
+function drawBuild () {
+    const G = gathering, paper = lightShows(), light = G.out < 1 ? (paper ? BUILD.GLEAM : BUILD.LIGHT) * G.fling * Math.exp(-G.out / 0.16) : 0;
+    if ((G.depth < 0.004 && light < 0.01) || !programsReady(buildPrograms, screenVertexSource, { build: buildSource })) return;
+    const { program, uniforms } = buildPrograms.build, wide = gl.drawingBufferWidth / gl.drawingBufferHeight, D = BUILD.DARK;
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.DST_COLOR, gl.SRC_ALPHA, gl.ZERO, gl.ONE);
+    gl.useProgram(program);
+    gl.uniform4f(uniforms.gather, G.depth, 2.4 * (1 - Math.exp(-G.out / 0.16)), light, 0);
+    gl.uniform3f(uniforms.lost, ...(paper ? BUILD.DUSK : [D, D, D]));
+    gl.uniform2f(uniforms.shape, 1 + 0.4 * Math.max(0, wide - 1), 1 + 0.4 * Math.max(0, 1 / wide - 1));
+    blit(null);
+    gl.disable(gl.BLEND);
 }
 
 // ============================================================
@@ -7998,7 +8241,6 @@ function washBegin ({ changes, from, seconds }) {
 // Once a frame, before the music draws.
 function washTend () {
     const audio = window.__audio, R = audio && audio.ready && audio.mainRhythm, now = performance.now();
-    if (R) wash.bars.hear(now / 1000, R.dt, R, audio.beatData, audio.binToHz);
     // the shaders it needs, early; and in a while those of the landscape, where that costs no frame (see programsReady)
     washReady();
     if (landPrograms.state !== 'ready' && now - wash.born > 6000 && gl.getExtension('KHR_parallel_shader_compile')) landReady();
@@ -8638,8 +8880,11 @@ const STRINGS = {
         'Mirrors': '镜面数',
         'Composition speed': '构图速度',
         'Flowing changes': '流动换场',
+        'Build-up': '高潮前蓄力',
         'A new mode, filter, material or composition flows in over the old picture and washes it off, and has done so as a beat falls, on the first one of a bar if that is near enough. Off = it changes at once.':
             '换模式、滤镜、材质或构图时，新画面流进来把旧画面冲走，正好在一拍落下时流完；小节第一拍离得够近时，就落在第一拍。关掉就立刻切换。',
+        'What the picture does ahead of a drop. While the kick is away and the music grows, it draws together towards the middle and darkens; as the drums come back it lets go all at once. Higher = drawn tighter, 0 = it does nothing until the drop.':
+            '高潮来之前画面做什么。底鼓停下、音乐一点点往上走的时候，画面向中间收紧、变暗；鼓一回来就一下子放开。越高 = 收得越紧，0 = 高潮来了才有反应。',
 
         'Mode': '模式',
         'Base hue': '基础色相',
@@ -8968,6 +9213,9 @@ const PANEL_SCHEMA = [
             { type: 'toggle', label: 'Flowing changes',
               tip: 'A new mode, filter, material or composition flows in over the old picture and washes it off, and has done so as a beat falls, on the first one of a bar if that is near enough. Off = it changes at once.',
               get: () => config.WASH, set: v => { config.WASH = v; } },
+            { type: 'range', label: 'Build-up', min: 0, max: 1, step: 0.05,
+              tip: 'What the picture does ahead of a drop. While the kick is away and the music grows, it draws together towards the middle and darkens; as the drums come back it lets go all at once. Higher = drawn tighter, 0 = it does nothing until the drop.',
+              get: () => config.BUILD_UP, set: v => config.BUILD_UP = +v },
         ],
     },
     {
@@ -10151,6 +10399,7 @@ window.addEventListener('DOMContentLoaded', () => {
 const __origApplyInputs = applyInputs;
 applyInputs = function () {
     if (window.__audio) window.__audio.tick();
+    buildTend();
     if (window.__audio && window.__audio.ready) scrollHear(window.__audio);
     scrollTend();
     autoplayTick();

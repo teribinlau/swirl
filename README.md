@@ -36,6 +36,11 @@ music and the fluid responds in colour, intensity and rhythm.
   once and has arrived as a beat falls, on the first one of a bar if that is near
   enough; at a drop autoplay lets it burst out of the middle. Settings ›
   Composition turns it off, and scenes change at once again
+- **Build-up** — while the kick is away and the music grows (a riser, a drum
+  roll, a filter that opens), the picture draws together towards the middle and
+  darkens; in Shanshui the mountains crouch, in Bounce the ring tightens. As the
+  drums come back it all lets go at once. How far it goes is a slider in
+  Settings › Composition, 0 turns it off
 - **Instruments as sources** — besides the microphone, a tab or a file:
   - an **audio interface**, opened with all its inputs; each source listens to
     one input (or all of them), so one interface can carry a drum mic, a piano
