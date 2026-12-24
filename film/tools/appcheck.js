@@ -2,8 +2,9 @@
 // a phone in portrait, clicks through every mode with the browser's fake microphone playing, then
 // draws one mode on paper, in the mirrors, in both and pushed in (the paper has to be a light picture,
 // with dark text over it) and the mountains with their lake, on foot and by night: each scene has to
-// flow in over the one before and leave nothing of it. Then the picture draws together, as before a
-// drop, and is let go; a short song made up here is painted as a scroll and saved. It runs the Random
+// flow in over the one before and leave nothing of it, and the mountains have to have brush strokes on
+// them. Then the picture draws together, as before a drop, and is let go; a short song made up here is
+// painted as a scroll and saved. It runs the Random
 // trajectory and autoplay for a few seconds each, then instruments: a fake MIDI drum
 // kit played into Mix with an effect of its own, and the second input of the fake (stereo) microphone
 // as a source; then Surround, with the microphone panned hard to one side and to the other: it must
@@ -116,8 +117,10 @@ function song () {
         await page.evaluate(() => { const seen = window.__washes = new Set(); (function watch () { if (washing) seen.add(washing); requestAnimationFrame(watch); })(); });
         const flows = () => page.waitForFunction(() => __washes.size && !washing && !wash.next, null, { timeout: 15000 }).then(() => page.evaluate(() => { __washes.clear(); return true; }), () => false);
         const looks = [];
-        const land = await page.evaluate(() => typeof landReady === 'function' && landReady());
-        if (!land) row.push('no mountains on this GPU: mist');
+        // (the low ground under them is laid out a little at a time, see strokesAhead)
+        const came = await page.waitForFunction(() => landReady() ? 'yes' : landPrograms.state === 'failed' && 'no', null, { timeout: 30000 }).then(h => h.jsonValue(), () => 'late'), land = came === 'yes';
+        if (!land) row.push(came === 'no' ? 'no mountains on this GPU: mist' : 'THE MOUNTAINS NEVER CAME');
+        if (came === 'late') failed = true;
         for (const [mode, material, composition] of [['AQUA', 'DEFAULT', 'MIRROR'], ['AQUA', 'PAPER', 'MIRROR'], ['AQUA', 'PAPER', 'PLAIN'], ['AQUA', 'PAPER', 'PUSH'], ['AQUA', 'DEFAULT', 'PUSH'], ['AQUA', 'DEFAULT', 'PLAIN'],
             ...land ? [['SHANSHUI', 'DEFAULT', 'PLAIN'], ['SHANSHUI', 'DEFAULT', 'MIRROR'], ['SHANSHUI', 'PAPER', 'PUSH'], ['SHANSHUI', 'CHROME', 'MIRROR'], ['SHANSHUI', 'OIL', 'PLAIN'], ['AQUA', 'DEFAULT', 'PLAIN']] : []]) {
             await pick('mode', mode); await pick('material', material); await pick('composition', composition);
@@ -126,8 +129,17 @@ function song () {
             const light = await brightness(), paper = material === 'PAPER' || (mode === 'SHANSHUI' && material === 'DEFAULT');
             const text = await page.evaluate(() => getComputedStyle(document.querySelector('.modes button.active')).color.match(/\d+/g).slice(0, 3).reduce((a, b) => a + +b, 0) / 765);
             const ok = paper ? light > 0.5 && text < 0.3 : light > 0.004 && light < 0.5 && text > 0.8;
-            if (!ok || !flowed) failed = true;
-            looks.push(`${mode} ${material}+${composition} ${light.toFixed(3)}${ok ? '' : ' (WRONG)'}${flowed ? '' : ' (DID NOT FLOW IN)'}`);
+            // the mountains have to have brush strokes on them: how much of their sheet these cover (null: a GPU that has only washes)
+            const strokes = mode !== 'SHANSHUI' ? 1 : await page.evaluate(() => {
+                if (!strokesReady()) return null;
+                const { fbo, width, height } = land.strokes, px = new Uint8Array(width * height * 4);
+                gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+                gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, px);
+                let n = 0; for (let k = 0; k < px.length; k += 4) if (px[k] > 40) n++;
+                return n / (width * height);
+            });
+            if (!ok || !flowed || (strokes !== null && strokes < 0.005)) failed = true;
+            looks.push(`${mode} ${material}+${composition} ${light.toFixed(3)}${ok ? '' : ' (WRONG)'}${flowed ? '' : ' (DID NOT FLOW IN)'}${mode !== 'SHANSHUI' ? '' : strokes === null ? ' (washes alone)' : ` strokes on ${(100 * strokes).toFixed(1)}%${strokes < 0.005 ? ' (MISSING)' : ''}`}`);
         }
         row.push('looks: ' + looks.join(', '));
         // and at once, where flowing changes are switched off

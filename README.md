@@ -20,10 +20,11 @@ music and the fluid responds in colour, intensity and rhythm.
   whirlpool that winds in a new arm on every kick) · Kaleido (a mandala drawn
   ring by ring) · Comet (a meteor shower) · Pulse (rings out on the kick, in on
   the snare) · Bounce (drops leaping out of a ring of liquid, each at its own
-  pace and for its own notes) · Shanshui (mountains in ink on paper: a near one
-  rises on the kick, pillars on the snare, the notes are the far summits, and a
-  red sun comes up on the drop; the mist between them is the fluid) · Mix (two or
-  three of them at once, each in its own colours)
+  pace and for its own notes) · Shanshui (mountains in ink on paper, their
+  shaded faces hatched with a dry brush: a near one rises on the kick, pillars
+  on the snare, the notes are the far summits, and a red sun comes up on the
+  drop; the mist between them is the fluid) · Mix (two or three of them at once,
+  each in its own colours)
 - **17 trajectories**: Random (a different effect every two bars, switched on
   the beat) · Mix · Anchors · Lissajous · Orbit · Sine wave · Smoke · Ink ·
   Rainbow · Aqua · Blink · Vortex · Kaleido · Comet · Pulse · Bounce · Shanshui
