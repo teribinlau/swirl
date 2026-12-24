@@ -1061,15 +1061,15 @@
             width: max-content;
             height: 100%;
             margin: 0 auto;
+            background: #f0eada;        /* (its tiles may meet between two pixels) */
         }
         #scroll-roll canvas {
             position: static;
             flex: none;
             width: auto;
             height: 100%;
-            background: #f0eada;
         }
-        .scroll-view.night #scroll-roll canvas { background: #0b0c0f; }
+        .scroll-view.night #scroll-roll { background: #0b0c0f; }
         .scroll-pieces {
             display: flex;
             gap: var(--lg);
@@ -1571,7 +1571,7 @@
             <span id="scroll-info"></span>
             <button id="scroll-close" type="button" data-i18n="Close">Close</button>
         </div>
-        <div class="scroll-strip" id="scroll-strip" tabindex="0"><div id="scroll-roll"></div></div>
+        <div class="scroll-strip" id="scroll-strip" role="group" aria-labelledby="scroll-info" tabindex="0"><div id="scroll-roll"></div></div>
         <p id="scroll-note" role="status"></p>
         <p class="by-day" data-i18n="Near mountains: bass. Far ones: treble. A red sun: the drums come back. Wild geese: another minute has passed.">Near mountains: bass. Far ones: treble. A red sun: the drums come back. Wild geese: another minute has passed.</p>
         <p class="by-night" data-i18n="Near mountains: bass. Far ones: treble. A full moon: the drums come back. Wild geese: another minute has passed.">Near mountains: bass. Far ones: treble. A full moon: the drums come back. Wild geese: another minute has passed.</p>

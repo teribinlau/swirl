@@ -6591,17 +6591,25 @@ function scrollPaint (S, tile) {
         landRange.set([landFoot(t) + 0.02, scrollTall(t), t, (i + 0.5) / LAND.RANGES], i * 4);
         landPlace.set([from / zoom + 1.7 * i, zoom, i < m ? 1 : 0, 0.61 * i], i * 4);
     }
-    // the sun that is nearest to the middle of the tile, and the geese of the minute that is
-    const near = (list, x) => list.reduce((a, b) => Math.abs(b - x) < Math.abs(a - x) ? b : a, 1e9), middle = from + long / 2;
-    const sun = near(lay.suns, middle), minute = Math.max(1, Math.round(middle / lay.step / SCROLL.RATE / 60)), geese = minute * 60 * SCROLL.RATE * lay.step;
+    // the geese of the minute that is nearest to the middle of the tile
+    const minute = Math.max(1, Math.round((from + long / 2) / lay.step / SCROLL.RATE / 60)), geese = minute * 60 * SCROLL.RATE * lay.step;
     for (let k = 0; k < LAND.GEESE; k++) {
         const back = Math.ceil(k / 2), side = k % 2 ? 1 : -1, shown = k < minute + 2 && geese < lay.long;
         landGeese.set([(geese - from - 0.034 * back - 0.005 * side) / long, 0.90 + 0.015 * back * side - 0.010 * back, shown ? 0.0165 - 0.0008 * back : 0.0001, 0.22 + 0.5 * scrollChance(minute, k)], k * 4);
     }
-    landPaint(S.target, {
-        rows: S.rows, sheet: S.sheet, mist: S.sheet, thick: 0, strong: 1, night, ink: S.ink, drift: [0, 0], water: [0, 1, 0, 0],
-        sun: [(sun - from) / long, 0.86, 0.052, Math.abs(sun - middle) < long ? 1 : 0],
-    });
+    // (the land has one sun: where a tile has two in it, each gets the part of it that is nearer)
+    const suns = lay.suns.filter(x => x > from - 0.1 && x < from + long + 0.1).sort((a, b) => a - b);
+    gl.enable(gl.SCISSOR_TEST);
+    for (let k = 0, left = 0; k < Math.max(1, suns.length); k++) {
+        const right = k + 1 < suns.length ? Math.round(((suns[k] + suns[k + 1]) / 2 - from) * high) : wide;
+        gl.scissor(left, 0, right - left, high);
+        landPaint(S.target, {
+            rows: S.rows, sheet: S.sheet, mist: S.sheet, thick: 0, strong: 1, night, ink: S.ink, drift: [0, 0], water: [0, 1, 0, 0],
+            sun: suns.length ? [(suns[k] - from) / long, 0.86, 0.052, 1] : [0, 0, 0.052, 0],
+        });
+        left = right;
+    }
+    gl.disable(gl.SCISSOR_TEST);
     // onto the page: without what is beyond its edges, and the right way up
     const w = tile.width, h = high, pixels = S.pixels && S.pixels.length === w * h * 4 ? S.pixels : S.pixels = new Uint8Array(w * h * 4), picture = new ImageData(w, h);
     gl.bindFramebuffer(gl.FRAMEBUFFER, S.target.fbo);
