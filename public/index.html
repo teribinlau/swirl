@@ -519,6 +519,26 @@
         .surround-toggle.active::before { content: '[-] '; }
         body.presenting .surround-toggle { display: none !important; }
 
+        /* HANDSCROLL TOGGLE — opens the song so far as one long picture */
+        .scroll-toggle {
+            position: absolute;
+            bottom: 172px;
+            right: 28px;
+            background: none;
+            border: none;
+            color: var(--on-dark-mute);
+            font: 500 12px/1 var(--font-mono);
+            text-transform: none;
+            letter-spacing: 0;
+            cursor: pointer;
+            padding: 0;
+            z-index: 6;
+            transition: color 0.15s ease;
+        }
+        .scroll-toggle:hover { color: var(--on-dark); }
+        .scroll-toggle::before { content: '[+] '; }
+        body.presenting .scroll-toggle { display: none !important; }
+
         /* ============================================================
            LANGUAGE TOGGLE — EN / 中 segmented switch
            ============================================================ */
@@ -963,6 +983,115 @@
         }
 
         /* ============================================================
+           HANDSCROLL — the song as one long landscape: a lit sheet in a
+           dark room, to look along from left to right (see SCROLL in
+           script.js)
+           ============================================================ */
+
+        .scroll-view {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            gap: var(--lg);
+            background: var(--surface-dark);
+            color: var(--on-dark-mute);
+            font-size: 12px;
+            z-index: 9;
+            transition: opacity 0.4s ease, visibility 0.4s;
+        }
+        .scroll-view.hidden {
+            opacity: 0;
+            visibility: hidden;
+            pointer-events: none;
+        }
+        .scroll-head,
+        .scroll-foot {
+            display: flex;
+            align-items: baseline;
+            gap: var(--xl);
+            padding: 0 max(28px, env(safe-area-inset-right)) 0 max(28px, env(safe-area-inset-left));
+        }
+        .scroll-head h2 {
+            margin: 0;
+            font: 700 14px/1.5 var(--font-mono);
+            color: var(--on-dark);
+        }
+        #scroll-info {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .scroll-view button {
+            flex-shrink: 0;
+            background: none;
+            border: none;
+            color: var(--on-dark-mute);
+            font: 500 12px/1 var(--font-mono);
+            letter-spacing: 0;
+            cursor: pointer;
+            padding: 8px 0;
+            transition: color 0.15s ease;
+        }
+        .scroll-view button:hover,
+        .scroll-pieces button.active { color: var(--on-dark); }
+        .scroll-view button:disabled { opacity: 0.5; cursor: default; }
+        .scroll-foot > button::before { content: '[+] '; }
+        #scroll-close { margin-left: auto; }
+        #scroll-close::before { content: '[×] '; }
+        .scroll-strip {
+            flex: 0 0 auto;
+            height: 58vh;
+            min-height: 180px;
+            overflow-x: auto;
+            overflow-y: hidden;
+            border-top: 1px solid var(--hairline-strong);
+            border-bottom: 1px solid var(--hairline-strong);
+            cursor: grab;
+            scrollbar-width: thin;
+            scrollbar-color: var(--hairline-strong) transparent;
+            -webkit-overflow-scrolling: touch;
+            overscroll-behavior: contain;
+        }
+        .scroll-strip:active { cursor: grabbing; }
+        .scroll-strip:focus-visible { outline: 1px solid var(--on-dark); outline-offset: 2px; }
+        #scroll-roll {
+            display: flex;
+            width: max-content;
+            height: 100%;
+            margin: 0 auto;
+            background: #f0eada;        /* (its tiles may meet between two pixels) */
+        }
+        #scroll-roll canvas {
+            position: static;
+            flex: none;
+            width: auto;
+            height: 100%;
+        }
+        .scroll-view.night #scroll-roll { background: #0b0c0f; }
+        .scroll-pieces {
+            display: flex;
+            gap: var(--lg);
+            margin-left: auto;
+            max-width: 50vw;
+            overflow-x: auto;
+            scrollbar-width: none;
+        }
+        .scroll-pieces::-webkit-scrollbar { display: none; }
+        .scroll-pieces button { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .scroll-view p {
+            margin: 0;
+            padding: 0 max(28px, env(safe-area-inset-right)) 0 max(28px, env(safe-area-inset-left));
+            line-height: 1.6;
+        }
+        .scroll-view p:empty,
+        .scroll-view .by-night,
+        .scroll-view.night .by-day { display: none; }
+        .scroll-view.night .by-night { display: block; }
+        #scroll-note { color: var(--on-dark); }
+
+        /* ============================================================
            SOURCE OVERLAY — opencode cream "manpage" surface
            ============================================================ */
 
@@ -1201,6 +1330,7 @@
             .lang-toggle    { right: max(28px, env(safe-area-inset-right)); bottom: max(88px, calc(64px + env(safe-area-inset-bottom))); }
             .autoplay-toggle { right: max(28px, env(safe-area-inset-right)); bottom: max(116px, calc(92px + env(safe-area-inset-bottom))); }
             .surround-toggle { right: max(28px, env(safe-area-inset-right)); bottom: max(144px, calc(120px + env(safe-area-inset-bottom))); }
+            .scroll-toggle  { right: max(28px, env(safe-area-inset-right)); bottom: max(172px, calc(148px + env(safe-area-inset-bottom))); }
             .panel          { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
         }
 
@@ -1274,6 +1404,16 @@
             .present-toggle { bottom: 14px; left: 14px; right: auto; }
             .autoplay-toggle { bottom: 40px; left: 14px; right: auto; }
             .surround-toggle { bottom: 66px; left: 14px; right: auto; }
+            .scroll-toggle  { bottom: 92px; left: 14px; right: auto; }
+
+            /* Handscroll: what can be done with it goes under it, a line each */
+            .scroll-view { gap: var(--md); }
+            .scroll-head { gap: var(--md); padding: 0 14px; }
+            .scroll-strip { height: 46vh; }
+            .scroll-foot { flex-direction: column; align-items: flex-start; gap: 0; padding: 0 14px; }
+            .scroll-foot > button { padding: 10px 0; font-size: 13px; }
+            .scroll-pieces { order: -1; margin-left: 0; max-width: 100%; }
+            .scroll-view p { padding: 0 14px; }
             body.presenting .lang-toggle    { bottom: 14px; }
             body.presenting .present-toggle { bottom: 14px; left: 14px; }
 
@@ -1367,6 +1507,7 @@
             <button data-mode="COMET" data-i18n="Comet">Comet</button>
             <button data-mode="PULSE" data-i18n="Pulse">Pulse</button>
             <button data-mode="BOUNCE" data-i18n="Bounce">Bounce</button>
+            <button data-mode="SHANSHUI" data-i18n="Shanshui">Shanshui</button>
             <button data-mode="MIX" data-i18n="Mix">Mix</button>
         </div>
 
@@ -1412,6 +1553,7 @@
             <button class="lang-opt" data-lang="zh" type="button">中</button>
         </div>
         <button class="present-toggle" id="present-toggle" type="button" data-i18n="present">present</button>
+        <button class="scroll-toggle" id="scroll-toggle" type="button" data-i18n="handscroll">handscroll</button>
         <button class="surround-toggle" id="surround-toggle" type="button" data-i18n="surround">surround</button>
         <button class="autoplay-toggle" id="autoplay-toggle" type="button" data-i18n="autoplay">autoplay</button>
 
@@ -1421,6 +1563,26 @@
     <aside class="panel" id="panel">
         <button class="panel-close" id="panel-close" type="button" aria-label="Close settings panel">&times;</button>
     </aside>
+
+    <!-- The song as one long picture (see SCROLL in script.js) -->
+    <section class="scroll-view hidden" id="scroll-view" aria-labelledby="scroll-title">
+        <div class="scroll-head">
+            <h2 id="scroll-title" data-i18n="Handscroll">Handscroll</h2>
+            <span id="scroll-info"></span>
+            <button id="scroll-close" type="button" data-i18n="Close">Close</button>
+        </div>
+        <div class="scroll-strip" id="scroll-strip" role="group" aria-labelledby="scroll-info" tabindex="0"><div id="scroll-roll"></div></div>
+        <p id="scroll-note" role="status"></p>
+        <p class="by-day" data-i18n="Near mountains: bass. Far ones: treble. A red sun: the drums come back. Wild geese: another minute has passed.">Near mountains: bass. Far ones: treble. A red sun: the drums come back. Wild geese: another minute has passed.</p>
+        <p class="by-night" data-i18n="Near mountains: bass. Far ones: treble. A full moon: the drums come back. Wild geese: another minute has passed.">Near mountains: bass. Far ones: treble. A full moon: the drums come back. Wild geese: another minute has passed.</p>
+        <div class="scroll-foot">
+            <button id="scroll-save" type="button">Save picture</button>
+            <button id="scroll-file" type="button" data-i18n="Paint an audio file">Paint an audio file</button>
+            <button id="scroll-again" type="button" data-i18n="Begin a new one now">Begin a new one now</button>
+            <div class="scroll-pieces" id="scroll-pieces"></div>
+        </div>
+        <input type="file" id="scroll-input" accept="audio/*" hidden>
+    </section>
 
     <div class="overlay hidden" id="overlay">
         <h1>SWIRL</h1>
@@ -1471,6 +1633,6 @@
     <input type="file" id="settings-import-input" accept="application/json,.json" hidden>
 
     <!-- ?v= busts stale caches (iOS Safari + CDN edge) — bump on script changes -->
-    <script src="./script.js?v=19"></script>
+    <script src="./script.js?v=20"></script>
 </body>
 </html>

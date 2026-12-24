@@ -58,9 +58,14 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
     if (!started && await page.isEnabled('.src-btn[data-source="mic"]')) { await page.click('.src-btn[data-source="mic"]'); started = await live(); }
     check('the microphone starts', started, started ? await page.evaluate(() => window.__audio.sources.map(s => s.label).join(', ')) : '');
     await wait(3000);
-    const a = await page.screenshot(); await wait(500); const b = await page.screenshot();
-    const moving = await difference(app, a, b);
-    check('the fluid is drawn and moves', moving > 0.5 && (await brightness(app, page)) > 4, `mean change between two frames half a second apart: ${moving.toFixed(2)} of 255`);
+    // (the fake microphone beeps twice a second, for 20 ms: where frames come slowly they can miss several beeps in a row,
+    // and the picture goes dark until one is heard)
+    let moving = 0, light = 0;
+    for (const until = Date.now() + 15000; !(moving > 0.5 && light > 4) && Date.now() < until;) {
+        const a = await page.screenshot(); await wait(500); const b = await page.screenshot();
+        moving = await difference(app, a, b); light = await brightness(app, b);
+    }
+    check('the fluid is drawn and moves', moving > 0.5 && light > 4, `mean change between two frames half a second apart: ${moving.toFixed(2)} of 255, brightness ${light.toFixed(1)}`);
     await page.screenshot({ path: path.join(OUT, `smoke-${process.platform}.png`) });
 
     // ---- MIDI
@@ -84,9 +89,8 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
     process.exit(failed ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
 
-// mean brightness of what the window shows, 0-255 (decoded by Electron itself, so the test needs no image library)
-async function brightness (app, page) {
-    const png = await page.screenshot();
+// mean brightness of a screenshot, 0-255 (decoded by Electron itself, so the test needs no image library)
+async function brightness (app, png) {
     return app.evaluate(({ nativeImage }, b64) => {
         const px = nativeImage.createFromBuffer(Buffer.from(b64, 'base64')).toBitmap();
         let sum = 0, n = 0;

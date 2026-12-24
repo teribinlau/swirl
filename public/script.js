@@ -63,6 +63,8 @@ let config = {
     COMPOSITION: 'PLAIN',     // how the picture is laid out: 'PLAIN' | 'MIRROR' | 'PUSH' (see COMPOSITION)
     COMPOSITION_SPEED: 1,     // how fast the mirrors turn / how fast the picture comes nearer
     MIRRORS: 6,               // MIRROR: how many times the picture repeats round the middle (each time with its mirror image)
+    WASH: true,               // whether a new scene flows in over the old one, and lands on the beat (see WASH)
+    BUILD_UP: 0.8,            // how much the picture draws itself together before a drop, 0..1 (see BUILD-UP)
 }
 
 function pointerPrototype () {
@@ -975,6 +977,7 @@ const sheetShaderSource = `
 
     varying vec2 vUv;
     uniform vec2 size;      // of the sheet, in 1/720 of its height
+    uniform float from;     // where it begins: a long one is made piece by piece (see SCROLL)
 
     float hash (vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
     float noise (vec2 p) {
@@ -990,6 +993,7 @@ const sheetShaderSource = `
 
     void main () {
         vec2 p = vUv * size;
+        p.x = 2160.0 - abs(mod(p.x + from, 4320.0) - 2160.0);       // (turned round at every 2160, or the numbers get too large for the noise)
         float fibres = 0.5 * noise(vec2(p.x * 0.05 + 6.0 * cloud(p * 0.03), p.y * 0.9)) + 0.5 * noise(vec2(p.x * 0.9, p.y * 0.05 + 6.0 * cloud(p * 0.03 + 9.0)));
         gl_FragColor = vec4(cloud(p * 0.55), fibres, cloud(p * 0.09), cloud(p * 0.09 + 31.0));
     }
@@ -1044,9 +1048,11 @@ function stepComposition (dt) {
     const C = composition, audio = window.__audio, R = audio && audio.ready && audio.mainRhythm;
     const speed = config.COMPOSITION_SPEED, kick = R ? Math.min(1.2, R.low.env) : 0, on = config.COMPOSITION === 'PUSH';
     C.turned = (C.turned + MIRROR.TURN * speed * dt) % (2 * Math.PI);
-    C.pace = on ? (PUSH.PACE[0] + PUSH.PACE[1] * kick) * speed : 0;
-    C.grow = 1 + C.pace * dt;
-    C.turn = on ? (PUSH.TURN[0] + PUSH.TURN[1] * kick) * speed * dt : 0;
+    // while the music builds up nothing comes nearer; everything is drawn in towards the middle, and flies apart again after (see BUILD-UP)
+    const G = gathering, held = G ? 1 - 0.9 * G.depth : 1;
+    C.pace = on ? (PUSH.PACE[0] + PUSH.PACE[1] * kick) * speed * held : 0;
+    C.grow = 1 + (C.pace + (G ? G.pace : 0)) * dt;
+    C.turn = (on ? (PUSH.TURN[0] + PUSH.TURN[1] * kick) * speed * held * dt : 0) + (G ? G.turn * dt : 0);
     // what is drawn all the time and fades at one rate settles at a level; fading slower, it climbs to another
     C.level += (config.DENSITY_DISSIPATION - dyeFade() * C.level) * dt;
 }
@@ -1760,6 +1766,11 @@ let water = null;           // { field, drops, amount, since, wet }: made when t
 let waterDisplay = null;    // whether the display shader links with the water in it (found out once)
 // The liquid rings on the screen (see LIQUID): a mode's own, and any whose mode has just been left.
 const liquids = [];
+// The mountains (see LANDSCAPE): made when their mode is first played.
+let land = null;
+let pageLight = false;      // whether the page is dressed for a light picture (see tendPage)
+let washing = null;         // the old picture, while the new one is washing it off (see WASH)
+let gathering = null;       // how far the picture has drawn itself together, while the music builds up (see BUILD-UP)
 
 updateKeywords();
 initFramebuffers();
@@ -1778,10 +1789,14 @@ function update () {
         initFramebuffers();
     applyInputs();
     liquidTend(dt);
+    landTend();
+    tendPage();
     if (!config.PAUSED)
         step(dt);
     lastStepDt = config.PAUSED ? 0 : frameTime;
     render(null);
+    if (washing) drawWash();
+    if (gathering) drawBuild();
     requestAnimationFrame(update);
 }
 
@@ -1890,23 +1905,25 @@ function step (dt) {
 
 function render (target) {
     // The mirrors, the paper and the shader filters re-sample the finished picture, so the scene is drawn
-    // off-screen first and the last pass that is on puts it on the canvas.
-    const paper = paperShows();
-    const filter = target == null && shaderFilter && useVariant(filterMaterial, filterKeywords(shaderFilter, paper)) ? shaderFilter : null;
-    const mirrors = config.COMPOSITION === 'MIRROR' && useVariant(finishMaterial, ['MIRROR']);
+    // off-screen first and the last pass that is on puts it on the canvas. The landscape is on paper already.
+    const mountains = landShows(), light = lightShows(), paper = light && !mountains;
+    const filter = target == null && shaderFilter && useVariant(filterMaterial, filterKeywords(shaderFilter, light)) ? shaderFilter : null;
+    const mirrors = !mountains && config.COMPOSITION === 'MIRROR' && useVariant(finishMaterial, ['MIRROR']);      // (the landscape is mirrored in a lake of its own)
     const picture = filter ? sceneTarget = canvasTarget(sceneTarget) : target;
-    if (paper || mirrors) {
+    if (mountains)
+        drawAtPace(landPace, picture, drawLand);
+    else if (paper || mirrors) {
         finishTarget = canvasTarget(finishTarget, paper);
         renderScene(finishTarget, paper);
         drawFinish(picture, paper, mirrors);
     } else
         renderScene(picture);
     if (filter)
-        drawFilter(filter, paper);
+        drawFilter(filter, light);
     if (target != null) return;
     if (!filter) sceneTarget = releaseTarget(sceneTarget);
     if (!paper && !mirrors) finishTarget = releaseTarget(finishTarget);
-    if (!paper) sheetTarget = releaseTarget(sheetTarget);
+    if (!light && !mountains) sheetTarget = releaseTarget(sheetTarget);
 }
 
 // light: for the paper, which wants the light the dye gives, as strong as it is, on nothing (see displayKeywords)
@@ -1955,6 +1972,42 @@ function useVariant (material, keywords) {
     return linkStatus.get(program);
 }
 
+// Programs that take a moment to compile: asked for the first time this is called, and there (true) once they are done,
+// without a frame waiting for them where the browser can tell (KHR_parallel_shader_compile). P: { state: 'none' }, where they
+// are kept, by the names they have in `kinds` (name: fragment shader source), as { program, uniforms }.
+function programsReady (P, vertexSource, kinds) {
+    if (P.state === 'none') {
+        const shader = (type, source) => { const s = gl.createShader(type); gl.shaderSource(s, source); gl.compileShader(s); return s; };
+        const vertex = shader(gl.VERTEX_SHADER, vertexSource);
+        for (const k in kinds) {
+            const program = gl.createProgram();
+            gl.attachShader(program, vertex);
+            gl.attachShader(program, shader(gl.FRAGMENT_SHADER, kinds[k]));
+            gl.linkProgram(program);
+            P[k] = { program, uniforms: null };
+        }
+        P.state = 'asked';
+    }
+    if (P.state === 'asked') {
+        const parallel = gl.getExtension('KHR_parallel_shader_compile'), all = Object.keys(kinds).map(k => P[k]);
+        if (parallel && !all.every(p => gl.getProgramParameter(p.program, parallel.COMPLETION_STATUS_KHR))) return false;
+        P.state = all.every(p => gl.getProgramParameter(p.program, gl.LINK_STATUS)) ? 'ready' : 'failed';
+        if (P.state === 'ready') for (const p of all) p.uniforms = getUniforms(p.program);
+    }
+    return P.state === 'ready';
+}
+
+// The vertex shader of those that fill the picture from edge to edge.
+const screenVertexSource = `
+    precision highp float;
+    attribute vec2 aPosition;
+    varying vec2 vUv;
+    void main () {
+        vUv = aPosition * 0.5 + 0.5;
+        gl_Position = vec4(aPosition, 0.0, 1.0);
+    }
+`;
+
 // An off-screen target the size of the canvas: the one given, or a new one if it does not fit (any more).
 // deep: half floats, for light brighter than the screen.
 function canvasTarget (target, deep = false) {
@@ -1976,9 +2029,71 @@ function releaseTarget (target) {
     return null;
 }
 
-// Whether the picture is ink on paper. (A GPU that cannot link the shaders shows the plain picture.)
-function paperShows () {
+// How finely the most a mode asks of the graphics card is drawn (the liquid, the landscape). Where the frames come too slowly
+// it is done at 0.7 of the size, and then at half of it; if that does not make them quicker, it was not the drawing, and it goes back.
+function newPace () { return { scale: 1, time: 0, frames: 0, late: 0, before: 0, settled: false, sheet: null }; }
+function paceWatch (P, dt) {
+    if (P.settled) return;
+    P.time += dt; P.frames++;
+    if (dt > 1 / 50) P.late += dt;
+    if (P.time < 2) return;
+    const frame = P.time / P.frames, late = P.late > 0.6 * P.time;
+    P.time = P.frames = P.late = 0;
+    if (P.before && frame > 0.9 * P.before) { P.scale = Math.min(1, P.scale / 0.7); P.settled = true; }
+    else if (!late) P.before = 0;
+    else if (P.scale > 0.5) { P.before = frame; P.scale *= 0.7; }
+    else P.settled = true;
+}
+// draw(target) onto `target`, at that size: if it is coarser, on a sheet of its own first, and from there onto the picture.
+function drawAtPace (P, target, draw) {
+    if (P.scale === 1) { draw(target); return; }
+    const w = Math.round(P.scale * (target == null ? gl.drawingBufferWidth : target.width)), h = Math.round(P.scale * (target == null ? gl.drawingBufferHeight : target.height));
+    if (!P.sheet || P.sheet.width !== w || P.sheet.height !== h) {
+        releaseTarget(P.sheet);
+        P.sheet = createFBO(w, h, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, P.sheet.fbo);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.clearColor(0, 0, 0, 1);
+    draw(P.sheet);
+    copyProgram.bind();
+    gl.uniform1i(copyProgram.uniforms.uTexture, P.sheet.attach(0));
+    blit(target);
+}
+
+// Whether the picture is ink on paper: a light one. (A GPU that cannot link the shaders shows the plain picture.)
+function lightShows () {
+    if (landShows()) return !SURFACES[config.MATERIAL];
     return config.MATERIAL === 'PAPER' && useVariant(sheetMaterial, []) && useVariant(finishMaterial, ['PAPER']);
+}
+
+// The sheet of paper for a picture of this size, drawn once; its finest grain is wide enough for 1600 pixels.
+function paperSheet (width, height) {
+    if (sheetTarget && sheetTarget.across === width && sheetTarget.up === height) return sheetTarget;
+    const k = Math.min(1, 1600 / Math.max(width, height));
+    releaseTarget(sheetTarget);
+    sheetTarget = createFBO(Math.round(width * k), Math.round(height * k), gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    sheetTarget.across = width; sheetTarget.up = height;
+    drawSheet(sheetTarget, width / height);
+    return sheetTarget;
+}
+// A sheet that wide, or what of a longer one begins `from` there (in heights of it).
+function drawSheet (target, wide, from = 0) {
+    gl.disable(gl.BLEND);
+    useVariant(sheetMaterial, []);
+    sheetMaterial.bind();
+    gl.uniform2f(sheetMaterial.uniforms.size, 720 * wide, 720);
+    gl.uniform1f(sheetMaterial.uniforms.from, 720 * from);
+    blit(target);
+}
+
+// What is written over the picture has to be dark on a light one (see body.on-paper in index.html).
+function tendPage () {
+    const light = washing && washing.front < washing.tabs ? washing.light : lightShows();
+    if (light === pageLight) return;
+    pageLight = light;
+    document.body.classList.toggle('on-paper', light);
 }
 
 // The last step (see finishShaderSource): finishTarget onto `target`.
@@ -1987,16 +2102,7 @@ function drawFinish (target, paper, mirrors) {
     const height = target == null ? gl.drawingBufferHeight : target.height;
 
     gl.disable(gl.BLEND);
-    if (paper && !(sheetTarget && sheetTarget.across === width && sheetTarget.up === height)) {
-        // the sheet, drawn once for a size of the screen; its finest grain is wide enough for 1600 pixels
-        const k = Math.min(1, 1600 / Math.max(width, height));
-        releaseTarget(sheetTarget);
-        sheetTarget = createFBO(Math.round(width * k), Math.round(height * k), gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
-        sheetTarget.across = width; sheetTarget.up = height;
-        sheetMaterial.bind();
-        gl.uniform2f(sheetMaterial.uniforms.size, 720 * width / height, 720);
-        blit(sheetTarget);
-    }
+    if (paper) paperSheet(width, height);
 
     const both = paper && mirrors && useVariant(finishMaterial, ['PAPER', 'MIRROR']);
     if (!both) finishMaterial.setKeywords([paper ? 'PAPER' : 'MIRROR']);
@@ -3988,6 +4094,11 @@ const TRAJECTORY = {
         const u = (t * (0.8 + 0.07 * i) + i * 0.17) % 1;
         return { x: 0.2 + 0.12 * i, y: 0.25 + 2.2 * u * (1 - u), dx: 0, dy: 1 - 2 * u };
     },
+    SHANSHUI: (i, t) => {
+        // SHANSHUI is played by its rig; this is a stand-in for it where its shaders cannot run: mist that
+        // rises in six valleys, the bass at the bottom.
+        return { x: (0.13 + 0.37 * i + 0.01 * t) % 1, y: 0.12 + 0.13 * i, dx: 0.3 * Math.sin(0.4 * t + i), dy: 1 };
+    },
 };
 
 let currentTrajectory = 'ANCHORS';
@@ -4046,13 +4157,21 @@ function loadGlassPreset (name) {
 
 function applyFilter () {
     shaderFilter = SHADER_FILTERS[filterState.name] || null;   // picked up by render()
+    showGlass(filterState);
+    document.querySelectorAll('.filters button').forEach(b => {
+        b.classList.toggle('active', b.dataset.filter === filterState.name);
+    });
+}
 
+// The filter the browser lays over the canvas, if F (see filterState) is one of those. much: how strongly, while one gives way
+// to another (see WASH).
+function showGlass (F, much = 1) {
     const el = document.getElementById('filter-overlay');
     if (!el) return;
-    el.setAttribute('data-filter', filterState.name);
-    el.style.setProperty('--filter-strength', filterState.intensity);
+    el.setAttribute('data-filter', F.name);
+    el.style.setProperty('--filter-strength', F.intensity * much);
 
-    const def = SVG_FILTERS[filterState.name];
+    const def = SVG_FILTERS[F.name];
     if (def) {
         canvas.style.filter = `url(#${def.id})`;
         const turb = document.getElementById(def.turbId);
@@ -4060,30 +4179,25 @@ function applyFilter () {
         const blur = document.getElementById(def.blurId);
         if (turb) {
             turb.setAttribute('type', def.type);
-            turb.setAttribute('baseFrequency', `${filterState.freqX} ${filterState.freqY}`);
-            turb.setAttribute('numOctaves', String(Math.max(1, filterState.octaves | 0)));
-            turb.setAttribute('seed', String(filterState.seed | 0));
+            turb.setAttribute('baseFrequency', `${F.freqX} ${F.freqY}`);
+            turb.setAttribute('numOctaves', String(Math.max(1, F.octaves | 0)));
+            turb.setAttribute('seed', String(F.seed | 0));
         }
         if (disp) {
             // Nonlinear intensity response: unchanged at 50, gentler below,
             // and considerably more dramatic toward 100 — the old linear
             // curve topped out at a tame 2× displacement.
-            const k = Math.pow(filterState.intensity / 50, 1.35);
+            const k = Math.pow(F.intensity * much / 50, 1.35);
             disp.setAttribute('scale', String(def.baseScale * k));
         }
-        if (blur) blur.setAttribute('stdDeviation', String(filterState.blur));
+        if (blur) blur.setAttribute('stdDeviation', String(F.blur * much));
     } else {
         canvas.style.filter = '';
     }
-
-    document.querySelectorAll('.filters button').forEach(b => {
-        b.classList.toggle('active', b.dataset.filter === filterState.name);
-    });
 }
 
 // Reflect config.MATERIAL in the material tab bar. The shader side needs no
-// push — render() reads config.MATERIAL every frame. Paper is a light picture:
-// what is written over it has to be dark (see body.on-paper in index.html).
+// push — render() reads config.MATERIAL every frame.
 const MATERIALS = ['DEFAULT', ...Object.keys(SURFACES), 'PAPER'];
 function materialName () { return MATERIALS.includes(config.MATERIAL) ? config.MATERIAL : 'DEFAULT'; }
 function applyMaterial () {
@@ -4091,7 +4205,6 @@ function applyMaterial () {
     document.querySelectorAll('.materials button').forEach(b => {
         b.classList.toggle('active', b.dataset.material === name);
     });
-    document.body.classList.toggle('on-paper', paperShows());
 }
 
 // The same for config.COMPOSITION and its tab bar.
@@ -4108,7 +4221,7 @@ function applyAudioInputs (audio) {
     // that cannot link their shaders they fall back to the code below: most to their plain
     // versions, SMOKE, INK, RAINBOW, RANDOM and MIX to the stationary anchors.
     stageFrame++;
-    if (RIGS[currentTrajectory] && audio.rhythm && stampsLinked) { runRig(audio); return; }
+    if (RIGS[currentTrajectory] && audio.rhythm && stampsLinked && !(currentTrajectory === 'SHANSHUI' && landPrograms.state === 'failed')) { runRig(audio); return; }
     rigCurl = 0;
     if (AUDIO.SURROUND) {
         // Surround: the three parts of the stage, each with its share of every band (see SURROUND)
@@ -4283,7 +4396,7 @@ function audioBurst (amount, audio, gain) {
 // body. The frame of the hit is the frame with the most new light and the
 // hardest push: a column of smoke stands in the air at once, a brush stroke is
 // half drawn, a ripple begins as a flash. What follows carries that motion on
-// towards the next hit. Each of the ten answers the drums in its own way:
+// towards the next hit. Each of the eleven answers the drums in its own way:
 //
 //            kick / bass note        snare / a mid note            hats
 //   SMOKE    the centre cannon       the outer pair, a gust back   two small vents tick
@@ -4298,6 +4411,9 @@ function audioBurst (amount, audio, gain) {
 //   PULSE    a ring out              a ring in / a short ring      a quick ripple
 //   BOUNCE   the ring is stamped on  the ring turns / one drop     they glint
 //                                    leaps for it
+//   SHANSHUI a mountain rises, a     steep pillars farther back /  wild geese beat
+//            wave runs along         a summit on the skyline       their wings
+//            the ranges
 //
 // and each keeps a quiet bed going from the sustained levels, so music without
 // drums still moves; the bed ducks under every kick, the way a mix does. With no
@@ -5595,29 +5711,10 @@ const liquidBeadSource = liquidCommonSource + `
 `;
 
 // Its three programs. They take a moment to compile, so they are asked for when a ring is first made and used once they are
-// there, without a frame waiting for them where the browser can tell (KHR_parallel_shader_compile).
+// there (see programsReady).
 const liquidPrograms = { floor: null, drop: null, bead: null, state: 'none' };      // none, asked, ready, failed
 function liquidReady () {
-    const P = liquidPrograms, kinds = { floor: liquidFloorSource, drop: liquidDropSource, bead: liquidBeadSource };
-    if (P.state === 'none') {
-        const shader = (type, source) => { const s = gl.createShader(type); gl.shaderSource(s, source); gl.compileShader(s); return s; };
-        const vertex = shader(gl.VERTEX_SHADER, liquidVertexSource);
-        for (const k in kinds) {
-            const program = gl.createProgram();
-            gl.attachShader(program, vertex);
-            gl.attachShader(program, shader(gl.FRAGMENT_SHADER, kinds[k]));
-            gl.linkProgram(program);
-            P[k] = { program, uniforms: null };
-        }
-        P.state = 'asked';
-    }
-    if (P.state === 'asked') {
-        const parallel = gl.getExtension('KHR_parallel_shader_compile');
-        if (parallel && !Object.keys(kinds).every(k => gl.getProgramParameter(P[k].program, parallel.COMPLETION_STATUS_KHR))) return false;
-        P.state = Object.keys(kinds).every(k => gl.getProgramParameter(P[k].program, gl.LINK_STATUS)) ? 'ready' : 'failed';
-        if (P.state === 'ready') for (const k in kinds) P[k].uniforms = getUniforms(P[k].program);
-    }
-    return P.state === 'ready';
+    return programsReady(liquidPrograms, liquidVertexSource, { floor: liquidFloorSource, drop: liquidDropSource, bead: liquidBeadSource });
 }
 
 const liquidWaveData = new Float32Array(LIQUID.WAVES * 4), liquidWaveLook = new Float32Array(LIQUID.WAVES * 4);
@@ -5628,7 +5725,7 @@ function liquidDraw (L, target) {
     // its picture on the screen: all of it, or a part of it, which may be a mirror image (see SURROUND)
     const v = view || { x0: 0, y0: 0, w: 1, h: 1 }, tall = unit * v.h, across = unit / look.aspect * v.w;
     const frame = [2 * (v.x0 + v.w * (v.fx ? 1 - look.x : look.x)) - 1, 2 * (v.y0 + v.h * (v.fy ? 1 - look.y : look.y)) - 1, (v.fx ? -2 : 2) * across, (v.fy ? -2 : 2) * tall];
-    const spin = L.turn + L.drift, round = 1 + 0.35 * L.pump, surface = SURFACES[config.MATERIAL] ? config.MATERIAL : 'DEFAULT';
+    const spin = L.turn + L.drift, round = (1 + 0.35 * L.pump) * (1 - 0.48 * (gathering ? gathering.hold : 0)), surface = SURFACES[config.MATERIAL] ? config.MATERIAL : 'DEFAULT';
     const see = (x, y, z) => liquidSee(look, x, y, z);
 
     gl.activeTexture(gl.TEXTURE0);
@@ -5705,40 +5802,10 @@ function liquidDraw (L, target) {
 // All that are on the screen, over the picture of the fluid.
 function drawLiquids (target) {
     if (!liquids.some(L => L.show > 0.004) || !liquidReady()) return;
-    const P = liquidPace;
-    if (P.scale === 1) { for (const L of liquids) if (L.show > 0.004) liquidDraw(L, target); return; }
-    // coarser: on a smaller sheet of its own first, and from there onto the picture
-    const w = Math.round(P.scale * (target == null ? gl.drawingBufferWidth : target.width)), h = Math.round(P.scale * (target == null ? gl.drawingBufferHeight : target.height));
-    if (!P.sheet || P.sheet.width !== w || P.sheet.height !== h) {
-        if (P.sheet) { gl.deleteTexture(P.sheet.texture); gl.deleteFramebuffer(P.sheet.fbo); }
-        P.sheet = createFBO(w, h, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
-    }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, P.sheet.fbo);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.clearColor(0, 0, 0, 1);
-    for (const L of liquids) if (L.show > 0.004) liquidDraw(L, P.sheet);
-    copyProgram.bind();
-    gl.uniform1i(copyProgram.uniforms.uTexture, P.sheet.attach(0));
-    blit(target);
+    drawAtPace(liquidPace, target, to => { for (const L of liquids) if (L.show > 0.004) liquidDraw(L, to); });
 }
-
-// How finely they are drawn. It is the most a mode asks of the graphics card, so where the frames come too slowly it is done
-// at 0.7 of the size, and then at half of it; if that does not make them quicker, it was not the drawing, and it goes back.
-const liquidPace = { scale: 1, time: 0, frames: 0, late: 0, before: 0, settled: false, sheet: null };
-function liquidWatch (dt) {
-    const P = liquidPace;
-    if (P.settled || liquidPrograms.state !== 'ready') return;
-    P.time += dt; P.frames++;
-    if (dt > 1 / 50) P.late += dt;
-    if (P.time < 2) return;
-    const frame = P.time / P.frames, late = P.late > 0.6 * P.time;
-    P.time = P.frames = P.late = 0;
-    if (P.before && frame > 0.9 * P.before) { P.scale = Math.min(1, P.scale / 0.7); P.settled = true; }
-    else if (!late) P.before = 0;
-    else if (P.scale > 0.5) { P.before = frame; P.scale *= 0.7; }
-    else P.settled = true;
-}
+const liquidPace = newPace();
+function liquidWatch (dt) { if (liquidPrograms.state === 'ready') paceWatch(liquidPace, dt); }
 
 // Once a frame, after the modes have played: a ring whose mode has been left sinks back and is gone in half a second.
 const LIQUID_REST = { rest: 0, lift: 0, notes: 0, busy: 1, kick: 0, snare: 0, hat: 0, drop: false, tones: null };
@@ -5758,6 +5825,1025 @@ function liquidTend (dt) {
         }
         L.fed = false;
     }
+}
+
+// ============================================================
+// LANDSCAPE — ink mountains on paper (RIGS.SHANSHUI), raised by the music.
+//
+// Nine ranges stand one behind the other, the nearest dark and the farthest next to nothing, each
+// with its foot in the mist. A mountain is drawn up out of its range the way a liquid is: a smooth
+// swell that shoots up, swings past its height and settles, and as it comes to rest its outline turns
+// to rock. It stands for a few bars and sinks back. All of them are springs, and what raises one
+// sends a wave along the ranges that heaves the others as it runs past.
+//
+// The mist is the fluid: the rig lets it rise in the valleys, and what moves the mountains stirs it.
+//
+// The heights are worked out here once a frame, a row of a small texture for each range (landRows).
+// The picture is then one pass over the screen (landSource): a pixel shows the nearest range that
+// reaches up to it, so it is painted once however many there are.
+//
+// Lengths are in heights of the picture; x runs from 0 to 1 across it.
+// ============================================================
+const LAND = {
+    RANGES: 9,
+    COLUMNS: 512,           // places across the picture the height of a range is kept at
+    TALLEST: 2,             // the highest it can be there, in units of landTall()
+    SHORE: 0.26,            // how high the lake stands with MIRROR,
+    ABOVE: 0.72,            // and how much the land is drawn together above it
+    HILLS: 9,               // mountains in a range, at most
+    OUTLINE: 128,           // places from one end of a mountain's outline to the other
+    BRUSH: 512,             // size of the texture its brushwork is taken from
+    GEESE: 7,               // wild geese in a skein, at most
+};
+// Where a range stands. t: how far off it is, 0 the nearest, 1 the farthest (below 0: one we are just walking past).
+const landFoot = t => -0.06 + 1.1 * (1 - 1 / (1 + 1.5 * t)) - (t < 0 ? 43 * t * t : 0);      // how high up the picture its foot is
+const landTall = t => 0.46 - 0.29 * t;                          // how high a mountain of height 1 is
+const landZoom = t => 1.35 - 0.35 * t;                          // how much larger everything is than in the farthest
+
+// The lie of the land where no mountain stands: low ridges, the same again after 1024 places.
+let landLow = null;
+// The outlines a mountain can have, 0 at both ends and 1 at the summit: broad ones with shoulders, and groups of steep pillars.
+let landPeaks = null, landPillars = null;
+function landForms () { if (!landLow) withSeed(20260101, makeLandForms); }        // (the same on every visit)
+function makeLandForms () {
+    landLow = new Float32Array(1025);
+    let most = 0;
+    for (let cells = 4, a = 1; cells <= 256; cells *= 2, a *= 0.48) {
+        const v = Float32Array.from({ length: cells }, Math.random);
+        for (let k = 0; k < 1024; k++) {
+            const x = k * cells / 1024, i = Math.floor(x), f = x - i, h = v[i] + (v[(i + 1) % cells] - v[i]) * f * f * (3 - 2 * f);
+            landLow[k] += a * (cells < 32 ? 1 - Math.abs(2 * h - 1) : h);
+        }
+    }
+    for (let k = 0; k < 1024; k++) most = Math.max(most, landLow[k]);
+    for (let k = 0; k < 1024; k++) landLow[k] /= most;
+    landLow[1024] = landLow[0];
+
+    const n = LAND.OUTLINE;
+    const outline = (tops, steep, rough) => {
+        const h = new Float32Array(n + 2), from = Math.random();
+        let most = 0;
+        for (let k = 0; k <= n; k++) {
+            const u = 2 * k / n - 1;
+            let sum = 0;
+            for (const p of tops) sum += Math.pow(p.high / (1 + Math.pow(Math.abs((u - p.at) / p.wide), steep)), 5);
+            h[k] = Math.pow(sum, 0.2) * (1 + rough * (landLowAt(from + 0.45 * u) + 0.5 * landLowAt(from + 1.7 * u) - 0.75)) * stepUp(1, 0.72, Math.abs(u));
+            most = Math.max(most, h[k]);
+        }
+        return h.map(v => v / most);
+    };
+    const some = (from, to) => from + (to - from) * Math.random();
+    landPeaks = Array.from({ length: 14 }, () => {
+        const at = some(-0.16, 0.16), tops = [{ at, high: 1, wide: some(0.20, 0.28) }], m = 3 + Math.floor(3 * Math.random());
+        for (let k = 0; k < m; k++) {
+            const out = some(0.16, 0.56);
+            tops.push({ at: at + (k % 2 ? -out : out), high: 0.94 - 1.05 * out + some(-0.05, 0.10), wide: some(0.07, 0.17) });
+        }
+        return outline(tops, 1.75, 0.42);
+    });
+    landPillars = Array.from({ length: 10 }, () => {
+        const m = 4 + Math.floor(3 * Math.random()), first = Math.floor(m * Math.random());
+        return outline(Array.from({ length: m }, (_, k) => ({
+            at: -0.60 + 1.20 * (k + some(0, 0.6)) / (m - 0.4), high: k === first ? 1 : some(0.55, 0.92), wide: some(0.08, 0.15),
+        })), 2.8, 0.55);
+    });
+}
+function landLowAt (x) { x = (x - Math.floor(x)) * 1024; const i = Math.floor(x); return landLow[i] + (landLow[i + 1] - landLow[i]) * (x - i); }
+
+const newRange = () => ({ hills: [], from: Math.random(), shift: 0, rise: 0, riseV: 0, show: 0 });
+// The landscape, made on first use. Whoever plays it asks for it on every frame, which keeps it on the screen.
+function landscape () {
+    if (!land) {
+        landForms();
+        land = {
+            ranges: Array.from({ length: LAND.RANGES }, newRange), travel: 0, waves: [], notes: [], aspect: 1,
+            play: { low: 0, mid: 0, high: 0, loud: 0, kick: 0, hat: 0 },
+            sun: { x: 0.7, show: 0, up: 0, upV: 0, left: 0 },
+            geese: Array.from({ length: LAND.GEESE }, () => ({ tip: 0.3, v: 0, wait: -1, hit: 0 })), skein: { at: -0.2, high: 0.82, way: 1, size: 5, rest: 0 },
+            drift: 0, ripple: 0, stirred: 0, stand: 1, clear: 0, bytes: new Uint8Array(LAND.COLUMNS * LAND.RANGES * 4), texture: null, mist: null, mistToo: null, fed: false, on: false,
+        };
+    }
+    land.fed = true;
+    return land;
+}
+
+// A mountain is raised in range i: its summit at x, `wide` from there to where it ends on either side, `high` times
+// landTall(). quick: how many times a second it swings; soft: how soon that dies away; stand: seconds before it sinks.
+// Returns the mountain: its height may still be added to while the size of the hit that raised it is being found out.
+function landRaise (i, x, wide, high, { pillars = false, quick = 1.6, soft = 0.30, stand = 2.2, sink = 1.4 } = {}) {
+    const L = land, v = stageView, list = pillars ? landPillars : landPeaks;
+    if (v) {
+        // in a part of the stage (see SURROUND) it is as much smaller, and on an upright screen, whose parts lie one above the
+        // other, in the ranges that part covers
+        x = v.x0 + v.w * (v.fx ? 1 - x : x);
+        i = Math.round((v.y0 + v.h * (v.fy ? 1 - i / (LAND.RANGES - 1) : i / (LAND.RANGES - 1))) * (LAND.RANGES - 1));
+        wide *= v.s; high *= Math.sqrt(v.s);
+    }
+    const range = L.ranges[i], size = Math.min(1, 0.42 + 0.33 * L.aspect), t = i / (LAND.RANGES - 1);        // on an upright screen they are smaller
+    const m = {
+        x: 0.5 + (x - 0.5) / landZoom(t) + range.shift, wide: wide * size, high: high * size, unit: size * (v ? Math.sqrt(v.s) : 1), form: list[Math.floor(Math.random() * list.length)], back: Math.random() < 0.5,
+        k: Math.pow(6.2832 * quick, 2), c: 2 * soft * 6.2832 * quick, stand, sink, age: 0, y: 0, v: 0,
+    };
+    range.hills.push(m);
+    if (range.hills.length > LAND.HILLS) range.hills.shift();
+    return m;
+}
+// A wave runs along the ranges both ways from x, strongest in range i.
+function landWave (i, x, strong) {
+    const v = stageView;
+    if (v) x = v.x0 + v.w * (v.fx ? 1 - x : x);
+    const w = { i, x, strong, age: 0 };
+    land.waves.push(w);
+    if (land.waves.length > 6) land.waves.shift();
+    return w;
+}
+
+// One frame of it, after the rig has played.
+function landTend () {
+    const L = land;
+    if (!L) return;
+    if (!L.fed) { L.on = false; return; }
+    if (!L.on) { L.ranges = L.ranges.map(newRange); L.waves.length = 0; L.on = true; }       // back after a while: from the beginning
+    L.fed = false;
+    L.aspect = canvas.width / canvas.height;
+    if (config.PAUSED) return;
+    if (landPrograms.state === 'ready') paceWatch(landPace, frameTime);
+    const dt = frameTime, P = L.play, n = LAND.RANGES - 1, ahead = config.COMPOSITION === 'PUSH';
+
+    // The land goes by, slowly, the near ranges faster than the far ones, and a kick gives it a nudge; or, with PUSH, we walk
+    // into it: the ranges come nearer, one after another is passed, and a new one comes up at the far end.
+    const walk = ahead ? composition.pace * 0.55 * dt : 0, held = gathering ? gathering.hold : 0, pan = (0.004 + 0.010 * P.loud + 0.022 * P.kick) * (1 - 0.8 * Math.max(0, held)) * dt;
+    L.travel += walk;
+    if (L.travel >= 1) { L.travel -= 1; L.ranges.shift(); L.ranges.push(newRange()); for (const w of L.waves) w.i--; }
+    if (!ahead && L.travel > 0) L.travel = Math.max(0, L.travel - dt * 0.8);
+
+    // before a drop all of them crouch, and leap up together as it comes (see BUILD-UP)
+    L.stand = 1 - (held > 0 ? 0.62 : 0.30) * held;
+
+    for (const w of L.waves) { w.from = w.age * 0.95; w.age += dt; w.to = w.age * 0.95; }
+    L.waves = L.waves.filter(w => w.age < 1.1);
+
+    L.ranges.forEach((range, i) => {
+        const t = (i - L.travel) / n, zoom = landZoom(t);
+        range.shift += pan * (1.35 - t);
+        range.show = Math.min(1, range.show + dt / 0.8);
+        // low hills, as high as the sound of the pitch range that belongs here: the bass in front, the treble far away
+        const level = t < 0.35 ? P.low : t < 0.7 ? P.mid : P.high;
+        ease(range, 'rise', 'riseV', 0.17 + 0.42 * level, 5, dt);
+        for (let j = range.hills.length - 1; j >= 0; j--) {
+            const m = range.hills[j], x = 0.5 + (m.x - range.shift - 0.5) * zoom;
+            m.age += dt;
+            for (const w of L.waves) {
+                // the wave runs past: it is heaved, the less the further from where the wave began
+                const off = Math.abs(x - w.x) * L.aspect;
+                if (off >= w.from && off < w.to && m.age > 0.1) m.v += w.strong * 1.5 * m.high * Math.exp(-w.age / 0.5) * Math.exp(-0.5 * Math.pow((i - w.i) / 2.2, 2));
+            }
+            const goal = m.high * (m.age < m.stand ? 1 : Math.exp((m.stand - m.age) / m.sink)), steps = Math.ceil(dt / 0.009), h = dt / steps;
+            for (let s = 0; s < steps; s++) { m.v += (m.k * (goal - m.y) - m.c * m.v) * h; m.y += m.v * h; }
+            if ((m.age > m.stand && m.y < 0.01) || x + m.wide * zoom < -0.1) range.hills.splice(j, 1);
+        }
+    });
+
+    // Wild geese go by in the sky, one skein after another, and beat their wings on the hats, the leader first; without any,
+    // each beats them now and then of its own accord.
+    const K = L.skein;
+    K.at += K.way * (0.026 + 0.012 * P.loud) * dt;
+    K.rest += dt;
+    if (K.at < -0.4 || K.at > 1.4) Object.assign(K, { way: Math.random() < 0.5 ? 1 : -1, high: 0.74 + 0.16 * Math.random(), size: 3 + Math.floor((LAND.GEESE - 2) * Math.random()) }), K.at = K.way > 0 ? -0.1 : 1.1;
+    const beats = P.hat > 0 ? P.hat : K.rest > 1.4 ? 0.5 : 0;
+    if (beats) K.rest = 0;
+    L.geese.forEach((g, k) => {
+        if (beats && g.wait < 0) { g.wait = 0.035 * Math.ceil(k / 2); g.hit = beats; }
+        if (g.wait >= 0 && (g.wait -= dt) < 0) g.v -= 9 + 9 * g.hit;
+        ease(g, 'tip', 'v', 0.32, 11, dt);
+    });
+
+    const sun = L.sun;
+    sun.left -= dt;
+    ease(sun, 'up', 'upV', sun.left > 0 ? 1 : 0, sun.left > 0 ? 3.2 : 0.7, dt);
+    // where the sun comes up the mist lifts for a while
+    const lifts = sun.left > 9;
+    L.clear += ((lifts ? 1 : 0) - L.clear) * (1 - Math.exp(-dt / (lifts ? 0.3 : 3.5)));
+    L.drift = (L.drift + 0.012 * dt) % 1;
+    L.stirred = Math.max(P.kick, L.stirred * Math.exp(-dt / 0.5));
+    L.ripple = (L.ripple + (0.035 + 0.05 * L.stirred) * config.COMPOSITION_SPEED * dt) % 1;
+    P.low = P.mid = P.high = P.loud = P.kick = P.hat = 0;
+}
+
+// The heights as the picture takes them, a row for each range: r + g / 255 the height, 1 standing for LAND.TALLEST;
+// b how steeply it rises to the right; a how wet the ink is, 1 when it has just been put there.
+const landSum = new Float32Array(LAND.COLUMNS), landWet = new Float32Array(LAND.COLUMNS);
+// Row i from the heights in `sum` and what is wet; slant: what a step of 1 from one place to the next is as a slope.
+function landPack (bytes, i, sum, wet, slant) {
+    const N = LAND.COLUMNS, reach = 9;          // (how steep it is over a stretch of it: the brush follows the flank, not every notch)
+    for (let k = 0, at = i * N * 4; k < N; k++, at += 4) {
+        const x = 255 * Math.min(0.999, sum[k] / LAND.TALLEST), a = Math.max(0, k - reach), b = Math.min(N - 1, k + reach), slope = (sum[b] - sum[a]) / (b - a) * slant;
+        bytes[at] = Math.floor(x); bytes[at + 1] = Math.round((x % 1) * 255);
+        bytes[at + 2] = Math.round(127.5 + 127.5 * slope / (1 + Math.abs(slope)));
+        bytes[at + 3] = Math.round(255 * Math.min(1, wet[k]));
+    }
+}
+function landRows (L) {
+    const N = LAND.COLUMNS, sum = landSum, wet = landWet, last = LAND.OUTLINE;
+    L.ranges.forEach((range, i) => {
+        const t = (i - L.travel) / (LAND.RANGES - 1), zoom = landZoom(t), low = 0.55 * L.aspect;
+        const room = Math.min(0.97 * LAND.TALLEST, (0.93 - landFoot(t)) / landTall(t)), knee = 0.85 * room;
+        for (let k = 0; k < N; k++) {
+            const h = L.stand * range.rise * landLowAt(range.from + (0.5 + ((k + 0.5) / N - 0.5) / zoom + range.shift) * low);
+            sum[k] = h * h * h * h; wet[k] = 0;
+        }
+        for (const m of range.hills) {
+            if (m.y < 0.004) continue;
+            // however hard it leaps, its summit stays in the picture: the last bit of the way gets harder and harder
+            let y = m.y * L.stand;
+            if (y > knee) y = knee + (room - knee) * (1 - Math.exp((knee - y) / (room - knee)));
+            // a swell at first, rock when it has come to rest; and the higher it is drawn, the slimmer
+            const rock = 1 - Math.exp(-m.age / 0.32), stretch = m.high > 0 ? m.y / m.high : 0, fresh = Math.exp(-m.age / 0.7);
+            const wide = m.wide / L.aspect * zoom * (1.16 - 0.16 * Math.min(2, stretch)), at = 0.5 + (m.x - range.shift - 0.5) * zoom;
+            const from = Math.max(0, Math.ceil((at - wide) * N - 0.5)), to = Math.min(N - 1, Math.floor((at + wide) * N - 0.5));
+            for (let k = from; k <= to; k++) {
+                const u = ((k + 0.5) / N - at) / wide, x = (m.back ? 1 - u : 1 + u) * 0.5 * last, j = Math.floor(x), f = x - j;
+                const swell = (1 - u * u) * (1 - u * u), h = y * (swell + (m.form[j] + (m.form[j + 1] - m.form[j]) * f - swell) * rock), h4 = h * h * h * h;
+                sum[k] += h4; wet[k] += h4 * fresh;
+            }
+        }
+        // the soft greater of them all, with the waves running over it
+        for (let k = 0; k < N; k++) { wet[k] /= sum[k] + 1e-9; sum[k] = Math.sqrt(Math.sqrt(sum[k])); }
+        for (const w of L.waves) {
+            const a = 0.16 * w.strong * Math.exp(-w.age / 0.45) * Math.exp(-0.5 * Math.pow((i - w.i) / 2, 2));
+            if (a < 0.003) continue;
+            for (let k = 0; k < N; k++) { const d = (Math.abs((k + 0.5) / N - w.x) * L.aspect - w.to) / 0.075; if (d > -3 && d < 3) sum[k] += a * Math.exp(-d * d); }
+        }
+        landPack(L.bytes, i, sum, wet, landTall(t) * N / L.aspect);
+    });
+    return L.bytes;
+}
+
+// ---- how it is painted
+
+// What the brush leaves, once for all in a texture that repeats. r: clouds, for washes; g: streaks that run down (the second
+// coordinate), for the strokes that model the rock; b: clefts, for its ridges; a: grain.
+const landBrushSource = `
+    precision highp float;
+    varying vec2 vUv;
+
+    float hash (vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+    float noise (vec2 p, vec2 n) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        vec4 c = vec4(mod(i, n), mod(i + 1.0, n));
+        return mix(mix(hash(c.xy), hash(c.zy), f.x), mix(hash(c.xw), hash(c.zw), f.x), f.y);
+    }
+    float cloud (vec2 uv, vec2 n) {
+        float sum = 0.0, a = 0.5;
+        for (int i = 0; i < 6; i++) { sum += a * noise(uv * n, n); n *= 2.0; uv += 0.0; a *= 0.5; }
+        return sum;
+    }
+    float ridge (float v) { return 1.0 - abs(2.0 * v - 1.0); }
+
+    void main () {
+        float warp = cloud(vUv, vec2(6.0, 5.0));
+        vec2 s = vUv + vec2(0.045 * (warp - 0.5), 0.0);
+        float streaks = 0.5 * ridge(noise(s * vec2(56.0, 7.0), vec2(56.0, 7.0))) + 0.3 * ridge(noise(s * vec2(112.0, 13.0), vec2(112.0, 13.0))) + 0.2 * ridge(noise(s * vec2(224.0, 23.0), vec2(224.0, 23.0)));
+        float clefts = 0.55 * ridge(noise(s * vec2(12.0, 5.0), vec2(12.0, 5.0))) + 0.3 * ridge(noise(s * vec2(25.0, 11.0), vec2(25.0, 11.0))) + 0.15 * ridge(noise(s * vec2(50.0, 23.0), vec2(50.0, 23.0)));
+        gl_FragColor = vec4(cloud(vUv, vec2(4.0)), streaks, clefts, 0.6 * noise(vUv * 256.0, vec2(256.0)) + 0.4 * noise(vUv * 128.0, vec2(128.0)));
+    }
+`;
+
+const landSource = `
+    precision highp float;
+    precision highp sampler2D;
+
+    varying vec2 vUv;
+    uniform sampler2D uRanges;                  // see landRows
+    uniform sampler2D uBrush;                   // see landBrushSource
+    uniform sampler2D uSheet;                   // the paper (see sheetShaderSource)
+    uniform sampler2D uMist;                    // the fluid, seen from afar (see landMist)
+    uniform vec4 range[${LAND.RANGES}];         // from the nearest to the farthest: where its foot is, how high a mountain of height 1 is, how far off it is, its row
+    uniform vec4 place[${LAND.RANGES}];         // where in the brushwork it begins, how much larger its strokes are; how much of it shows
+    uniform vec4 frame;                         // width of the picture, one pixel, how strong the ink is, how thick the mist
+    uniform vec4 sun;                           // its place, its radius, how much of it shows
+    uniform vec4 goose[${LAND.GEESE}];          // its place, half its span, how high the tips of its wings are
+    uniform vec4 water;                         // MIRROR: how high the lake stands and how much the land is drawn together above it, how far its ripples have come, how it is stirred
+    uniform vec2 drift;                         // how far the mist has come
+    uniform vec3 night;                         // CHROME, OIL: how much it is night, how much of an oil film the light is, how much of the ink's own colour it keeps
+    uniform vec3 near;                          // the inks, as what they take out of the light: in front,
+    uniform vec3 far;                           // far off,
+    uniform vec3 stain;                         // and a second one here and there
+
+    const vec3 SHEET = ${SHEET};
+    const vec3 CINNABAR = vec3(0.24, 1.42, 1.75);
+
+    vec3 mountain (vec2 at, float down, float high, float up, float t, float wet, vec4 place, float mist) {
+        // how steeply its face runs down to one side; the ridge between two faces wanders on its way down from the summit
+        vec2 q = vec2(at.x * frame.x, down) / place.y + place.xw;
+        float sway = 0.014 * place.y * (sin(6.0 * down + 5.0 * q.x) + 0.5 * sin(15.0 * down - 8.0 * q.x)) * smoothstep(0.0, 0.12, down);
+        float v = texture2D(uRanges, vec2(at.x + sway / frame.x, at.y)).b * 2.0 - 1.0, steep = v / (1.004 - abs(v));
+        // on the mountain itself: along the range, and down from the crest; whatever is painted runs down either flank, fanning out from the summits
+        float fall = steep / (1.0 + 0.8 * abs(steep)), lit = steep / (0.7 + abs(steep));        // the light comes from the left: lit is 1 on a face towards it
+        vec2 s = q + vec2(0.75 * fall * down / (1.0 + 1.2 * down) / place.y, 0.0);
+        vec4 broad = texture2D(uBrush, s * vec2(1.1, 0.75)), fine = texture2D(uBrush, s * vec2(2.1, 3.4) + 0.31);
+        float tall = high + 0.05;
+        // folds: ridge behind ridge down the slope, each dark along its own crest and thinning out below it
+        float fold = down / (0.05 + 0.24 * tall) + 1.5 * (broad.b - 0.5) * smoothstep(0.0, 0.05, down), n = floor(max(fold, 0.0)), k = fract(max(fold, 0.0));
+        float folds = exp(-2.4 * k) * smoothstep(0.0, 0.05, k) * exp(-0.55 * n) * step(0.5, n);
+        // a wash that thins out down the slope, deeper on the side away from the light
+        float wash = exp(-down / (0.38 * tall)) * (0.34 + 0.66 * broad.r) * (0.96 - 0.54 * lit);
+        // dry strokes that model the rock; the lower the hill and the farther off, the fewer
+        float strokes = smoothstep(0.45, 0.95, fine.g) * smoothstep(0.0, 0.02, down) * exp(-down / (0.5 * tall)) * (0.9 - 0.45 * lit) * smoothstep(0.03, 0.22, high);
+        // the line of the crest, swelling and thinning like a brush's
+        float line = exp(-down / (0.0014 + 0.0032 * fine.r * (1.0 - 0.6 * t) * (1.0 - 0.4 * lit))) * (0.40 + 0.55 * broad.r);
+        float d = (wash + (0.34 * strokes + 0.55 * folds * smoothstep(0.03, 0.22, high)) * (1.0 - 0.8 * t) + 0.75 * line) * (1.0 + 0.45 * wet);
+        // its foot is lost in the mist, which lies unevenly; and what drifts in front of it hides more of it the farther off it is
+        d *= smoothstep(-0.02, 0.15 - 0.06 * t, up + 0.12 * (broad.r - 0.5)) * smoothstep(0.0, 0.03, high) * exp(-mist * (0.5 + 2.2 * t));
+        d *= mix(1.0, 0.26, pow(t, 0.75)) * frame.z;
+        vec3 ink = mix(near, far, t);
+        ink = mix(ink, stain, 0.75 * smoothstep(0.40, 0.72, texture2D(uBrush, q * 0.23 + 0.7).r) * (1.0 - 0.7 * t));
+        d = min(d, 1.7);
+        if (night.x == 0.0) return exp(-d * ink);
+        // by night the ink is light on a black sheet: silver, brightest on the crests, or the colours of a film of oil
+        float shine = 1.0 - exp(-1.5 * d * d - 0.25 * d);
+        vec3 film = 0.5 + 0.5 * cos(6.2831853 * (0.7 * down / tall + 1.5 * broad.r + 0.16 * lit + 0.35 * t + vec3(0.0, 0.33, 0.67)));
+        vec3 light = mix(vec3(0.80, 0.87, 0.97), 0.25 + 1.05 * film, night.y);
+        return mix(light, light * 1.6 * exp(-0.55 * ink), night.z) * shine * (1.0 + 0.5 * line + 0.5 * wet);
+    }
+
+    void main () {
+        vec4 sheet = texture2D(uSheet, vUv);
+        vec2 uv = vUv;
+        float shown = 1.0, glitter = 0.0;
+        if (water.x > 0.0) {
+            // a lake in front of the land, and the land once more in it, upside down: broken up by the ripples, the more the nearer they are, and paler
+            float deep = max(water.x - vUv.y, 0.0) / water.x;
+            uv.y = abs(vUv.y - water.x) / water.y;
+            if (vUv.y < water.x) {
+                vec2 q = vec2(vUv.x * frame.x, 1.0 / (0.12 + deep));
+                float swell = texture2D(uBrush, q * vec2(0.55, 0.30) + vec2(0.0, water.z)).r - 0.47, fine = texture2D(uBrush, q * vec2(1.7, 0.95) + vec2(0.3, 2.0 * water.z)).r - 0.47;
+                uv += vec2(0.020 / frame.x, 0.085) * (swell + 0.6 * fine) * (0.25 + deep) * (0.7 + water.w);
+                uv.y = max(uv.y, 0.0);
+                shown = (0.72 - 0.42 * deep) * (1.0 - 0.8 * smoothstep(0.10, 0.17, fine + 0.10 * deep)) * smoothstep(0.0, 0.02, deep);
+                // and a path of light under the sun
+                float side = (vUv.x - sun.x) * frame.x / (sun.z * (0.8 + 0.9 * deep));
+                glitter = sun.w * exp(-side * side) * smoothstep(-0.02, 0.09, fine + 0.6 * swell) * smoothstep(0.0, 0.08, deep) * (1.0 - 0.6 * deep);
+            }
+        }
+        float x = uv.x * frame.x, left = 1.0;
+        float mist = frame.w * texture2D(uMist, uv).r * (0.55 + 0.9 * texture2D(uBrush, vec2(x, uv.y * 1.6) * 0.42 + drift).r);
+        vec3 sum = vec3(0.0);
+        for (int i = 0; i < ${LAND.RANGES}; i++) {
+            vec4 r = range[i], h = texture2D(uRanges, vec2(uv.x, r.w));
+            float high = (h.r + h.g / 255.0) * ${LAND.TALLEST.toFixed(1)} * r.y, down = r.x + high - uv.y, v = h.b * 2.0 - 1.0, steep = v / (1.004 - abs(v));
+            float a = clamp(0.5 + down / (frame.y * sqrt(1.0 + steep * steep)), 0.0, 1.0) * place[i].z;
+            if (a <= 0.0) continue;
+            sum += left * a * mountain(vec2(uv.x, r.w), max(down, 0.0), high, uv.y - r.x, clamp(r.z, 0.0, 1.0), h.a, place[i], mist);
+            left *= 1.0 - a;
+            if (left < 0.01) break;
+        }
+        if (left > 0.0) {
+            // the sky: paper, the sun when it is up, and wild geese going by
+            vec2 q = (uv - sun.xy) * vec2(frame.x, water.y);
+            float geese = 0.0;
+            for (int i = 0; i < ${LAND.GEESE}; i++) {
+                vec4 g = goose[i];
+                vec2 p = (uv - g.xy) * vec2(frame.x, water.y) / g.z;
+                float u = abs(p.x);
+                if (u < 1.0 && abs(p.y) < 1.4) geese = max(geese, clamp(0.5 + (0.03 + 0.12 * (1.0 - u) * (1.0 - u) - 0.8 * abs(p.y - u * (g.w + 0.5 * (1.0 - u)))) * g.z / frame.y, 0.0, 1.0));
+            }
+            float off = length(q) - sun.z * (1.0 + 0.05 * (sheet.b - 0.5) + 0.02 * (sheet.r - 0.5));
+            float disc = clamp(0.5 - off / (frame.y * 1.6), 0.0, 1.0) * sun.w * exp(-mist);
+            if (night.x == 0.0) sum += left * exp(-CINNABAR * (0.85 + 0.35 * sheet.r) * disc - near * 0.7 * geese);
+            else sum += left * mix(vec3(0.98, 0.95, 0.86) * (0.80 + 0.35 * sheet.b) * disc + vec3(0.10, 0.12, 0.16) * exp(-4.0 * max(off, 0.0) / sun.z) * sun.w * (1.0 - disc), vec3(0.42, 0.46, 0.52) * (1.0 - 0.9 * disc), geese);      // the moon
+        }
+        gl_FragColor = vec4(night.x == 0.0 ? SHEET * (0.965 + 0.05 * sheet.g) * (0.985 + 0.03 * sheet.r) * mix(vec3(1.0), sum, shown) * exp(-CINNABAR * 0.75 * glitter)
+                                           : (vec3(0.026, 0.029, 0.036) + sum * shown + vec3(0.55, 0.56, 0.53) * glitter) * (0.93 + 0.12 * sheet.g), 1.0);
+    }
+`;
+
+const landPrograms = { state: 'none' };
+function landReady () { return programsReady(landPrograms, screenVertexSource, { brush: landBrushSource, land: landSource }); }
+// Whether the picture is the landscape; and whether it is night there (see `night` in landSource).
+function landShows () { return !!land && land.on && landReady(); }
+function landNight () { return [SURFACES[config.MATERIAL] ? 1 : 0, config.MATERIAL === 'OIL' ? 1 : 0, config.MATERIAL_TINT]; }
+
+// The inks of the palette (see near, far and stain in landSource). MONO: black; SINGLE: black with a breath of the hue,
+// which grows with the distance; FULL: the mineral blue and green of the old court painters.
+function landInk (palette = PALETTE) {
+    const take = (r, g, b) => [-Math.log(r / 0.953), -Math.log(g / 0.925), -Math.log(b / 0.863)];
+    if (palette.mode === 'MONO') return [take(0.10, 0.098, 0.10), take(0.13, 0.13, 0.135), take(0.12, 0.12, 0.125)];
+    if (palette.mode === 'FULL') return [take(0.05, 0.17, 0.32), take(0.14, 0.30, 0.42), take(0.08, 0.34, 0.27)];
+    const tint = (s, v) => { const c = HSVtoRGB(((palette.singleHue % 1) + 1) % 1, s, v); return take(c.r, c.g, c.b); };
+    return [tint(0.10, 0.10), tint(0.36, 0.22), tint(0.58, 0.34)];
+}
+
+// The mist: what is in the fluid, on a small sheet and blurred, for it has no edges.
+function landMist (L) {
+    const { width, height } = getResolution(64);
+    if (!L.mist || L.mist.width !== width || L.mist.height !== height) {
+        for (const f of [L.mist, L.mistToo]) releaseTarget(f);
+        [L.mist, L.mistToo] = [0, 1].map(() => createFBO(width, height, ext.formatRGBA.internalFormat, ext.formatRGBA.format, ext.halfFloatTexType, ext.supportLinearFiltering ? gl.LINEAR : gl.NEAREST));
+    }
+    copyProgram.bind();
+    gl.uniform1i(copyProgram.uniforms.uTexture, dye.read.attach(0));
+    blit(L.mist);
+    blur(L.mist, L.mistToo, 3);
+    return L.mist;
+}
+
+// LAND.COLUMNS x LAND.RANGES bytes x 4 as a texture: the one given, filled again, or a new one.
+function landTexture (texture, bytes) {
+    gl.activeTexture(gl.TEXTURE0);
+    if (!texture) {
+        texture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, LAND.COLUMNS, LAND.RANGES, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    return texture;
+}
+
+const landRange = new Float32Array(LAND.RANGES * 4), landPlace = new Float32Array(LAND.RANGES * 4), landGeese = new Float32Array(LAND.GEESE * 4);      // what the shader takes under those names
+let landBrush = null;
+// Paints a land: the ranges, their places and the geese as they stand in the three arrays above, and the rest from v (see landSource).
+function landPaint (target, v) {
+    const { program, uniforms: u } = landPrograms.land, width = target == null ? gl.drawingBufferWidth : target.width, height = target == null ? gl.drawingBufferHeight : target.height;
+    gl.disable(gl.BLEND);
+    if (!landBrush) {
+        landBrush = createFBO(LAND.BRUSH, LAND.BRUSH, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+        gl.useProgram(landPrograms.brush.program);
+        blit(landBrush);
+    }
+    gl.useProgram(program);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, v.rows);
+    gl.uniform1i(u.uRanges, 0);
+    gl.uniform1i(u.uBrush, landBrush.attach(1));
+    gl.uniform1i(u.uSheet, v.sheet.attach(2));
+    gl.uniform1i(u.uMist, v.mist.attach(3));
+    gl.uniform4fv(u['range[0]'], landRange);
+    gl.uniform4fv(u['place[0]'], landPlace);
+    gl.uniform4fv(u['goose[0]'], landGeese);
+    gl.uniform4f(u.frame, width / height, 1 / height, v.strong, v.thick);
+    gl.uniform4f(u.sun, ...v.sun);
+    gl.uniform4f(u.water, ...v.water);
+    gl.uniform2f(u.drift, ...v.drift);
+    gl.uniform3f(u.night, ...v.night);
+    gl.uniform3fv(u.near, v.ink[0]);
+    gl.uniform3fv(u.far, v.ink[1]);
+    gl.uniform3fv(u.stain, v.ink[2]);
+    blit(target);
+}
+
+const landPace = newPace();
+function drawLand (target) {
+    const L = land, n = LAND.RANGES, width = target == null ? gl.drawingBufferWidth : target.width, height = target == null ? gl.drawingBufferHeight : target.height;
+    const aspect = width / height, sheet = paperSheet(width, height), mist = landMist(L), sun = L.sun, K = L.skein;
+    L.texture = landTexture(L.texture, landRows(L));
+    L.ranges.forEach((range, i) => {
+        const t = (i - L.travel) / (n - 1), zoom = landZoom(t);
+        landRange.set([landFoot(t), landTall(t), t, (i + 0.5) / n], i * 4);
+        landPlace.set([(0.5 - 0.5 / zoom + range.shift) * L.aspect + range.from * 7, zoom, range.show * stepUp(-0.125, -0.10, t), range.from * 3], i * 4);
+    });
+    // (above a lake everything is drawn together: what is in the sky has to come down with it)
+    const lake = config.COMPOSITION === 'MIRROR', high = y => lake ? (y - LAND.SHORE) / LAND.ABOVE : y;
+    L.geese.forEach((g, k) => {
+        const back = Math.ceil(k / 2), side = k % 2 ? 1 : -1;
+        landGeese.set([k < K.size ? K.at - K.way * (0.036 * back + 0.005 * side) / Math.max(0.6, aspect) * 1.6 : -9, high(K.high + 0.015 * back * side - 0.012 * back - 0.008 * g.tip), 0.0185 - 0.0010 * back, g.tip], k * 4);
+    });
+    landPaint(target, {
+        rows: L.texture, sheet, mist, thick: dyeGain() * (1 - 0.65 * L.clear), strong: config.BRIGHTNESS, night: landNight(), ink: landInk(), drift: [L.drift, 0.21 * L.drift],
+        water: lake ? [LAND.SHORE, LAND.ABOVE, L.ripple, L.stirred] : [0, 1, 0, 0],
+        sun: [sun.x, high(0.62 + 0.24 * sun.up), 0.062 * Math.min(1, 0.6 + 0.4 * aspect), Math.min(1, sun.up * 1.6)],
+    });
+}
+
+// ============================================================
+// SCROLL — a whole song as one long landscape, to look along, to save and to share (the "scroll" switch).
+//
+// While there is sound a piece is being written down: how loud eight ranges of pitch are, twenty times a
+// second, and where the drums come back after a break. Nothing else is kept, and it stays on this device.
+// A piece begins with the first sound after a rest, and the last few are kept until the page is closed. An
+// audio file can also be read from end to end at once, without playing it (scrollRead).
+//
+// From that the land is laid out, from left to right as time goes by. The bass is the nearest range and the
+// treble the farthest; each mountain stands at the loudest moment of its stretch, as high as that was loud;
+// where a range of pitch falls silent there is mist. A red sun marks the drums coming back (or, in a song
+// where they never do, the loudest passage), and at every full minute wild geese go by, each time one more.
+// It is painted by the shader of the mode (see LANDSCAPE), some hundred columns at a time, and put together
+// on the page.
+//
+// Lengths along it are in heights of the picture, as there.
+// ============================================================
+const SCROLL = {
+    RANGES: [[30, 80], [80, 150], [150, 250], [250, 400], [400, 700], [700, 1200], [1200, 2500], [2500, 9000]],     // Hz, from the nearest to the farthest
+    RATE: 20,               // columns a second
+    LONGEST: 900,           // seconds a piece can last
+    KEPT: 6,                // pieces kept
+    LEAST: 5,               // seconds: what is shorter is forgotten when the next begins
+    REST: 2.5,              // seconds without sound that end a piece
+    SPEED: 0.08,            // how far a second goes along the scroll; half as far when it would get longer than
+    LENGTH: 24,             // this
+    TILE: 480,              // columns painted at a time,
+    EDGE: 16,               // and beyond them on either side, for what looks past the edge
+    HEAD: 0.35, TAIL: 0.72, // blank paper before the first sound and after the last
+};
+// a number from 0 to 1 that is always the same for the same two: the land has to come out alike however often it is painted
+const scrollChance = (a, b) => { const x = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return x - Math.floor(x); };
+
+// ---- what is written down
+
+class ScrollPiece {
+    constructor (name = '') {
+        this.name = name;                       // a file's, or none
+        this.at = new Date();
+        this.n = 0;                             // columns written
+        this.loud = new Uint8Array(SCROLL.RANGES.length * SCROLL.RATE * 60);        // a byte for each range in each, in decibels as Rhythm has them
+        this.drops = [];                        // columns
+        this.time = 0; this.quiet = 0;
+        this.power = new Float64Array(SCROLL.RANGES.length); this.frames = 0;
+        this.peak = 0;                          // the loudest frame
+        this.done = false;                      // whether more will come
+    }
+    get seconds () { return this.n / SCROLL.RATE; }
+
+    // One frame. bytes: its spectrum (see Rhythm), or null; R: its rhythm; notes: MIDI instruments (see NoteRhythm).
+    hear (bytes, binHz, R, dt, notes) {
+        if (this.done) return;
+        let all = 0;
+        SCROLL.RANGES.forEach(([lo, hi], i) => {
+            let sum = 0;
+            if (bytes) {
+                const from = Math.max(1, Math.round(lo / binHz)), to = Math.max(from, Math.round(hi / binHz) - 1);
+                for (let k = from; k <= to; k++) { const a = RHYTHM_AMP[bytes[k]]; sum += a * a; }
+                sum /= to - from + 1;
+            }
+            if (notes) for (const N of notes) { const v = N.bands[[0, 0, 1, 2, 2, 3, 4, 5][i]]; sum += 0.0004 * v * v * v * v; }
+            this.power[i] += sum; all += sum;
+        });
+        this.frames++;
+        this.peak = Math.max(this.peak, all);
+        this.quiet = R.loudness < 0.03 || all < 0.0003 * this.peak ? this.quiet + dt : 0;
+        if (R.drop && (!this.drops.length || this.n - this.drops[this.drops.length - 1] > 2 * SCROLL.RATE)) this.drops.push(this.n);
+        this.time += dt;
+        const upto = Math.floor(this.time * SCROLL.RATE), m = SCROLL.RANGES.length;
+        if (upto <= this.n) return;
+        if (upto * m > this.loud.length) { const more = new Uint8Array(Math.max(upto * m, this.loud.length * 2)); more.set(this.loud); this.loud = more; }
+        for (; this.n < upto; this.n++) for (let i = 0; i < m; i++)
+            this.loud[this.n * m + i] = Math.max(0, Math.min(255, Math.round(255 * (10 * Math.log10(this.power[i] / this.frames + 1e-13) - RHYTHM_MIN_DB) / (RHYTHM_MAX_DB - RHYTHM_MIN_DB))));
+        this.power.fill(0); this.frames = 0;
+    }
+    // No more will come: without the silence at its end.
+    end () {
+        if (this.done) return;
+        this.done = true;
+        this.n = Math.max(0, this.n - Math.floor(this.quiet * SCROLL.RATE));
+    }
+}
+
+const scroll = { pieces: [], now: null, loops: new Map(), heard: 0 };
+// once a frame, after the sound has been analysed
+function scrollHear (audio) {
+    const R = audio.mainRhythm, sources = audio.sources || [], now = performance.now(), dt = Math.min(1, (now - scroll.heard) / 1000);     // (by the clock, however slow the frames are)
+    scroll.heard = now;
+    if (!R || !audio.beatData) return;
+    let P = scroll.now;
+    if (P) {
+        // a file that starts again from its beginning is a new piece
+        let again = false;
+        for (const s of sources) if (s.kind === 'file' && s.mediaEl) { const at = s.mediaEl.currentTime; if (at < (scroll.loops.get(s.id) || 0) - 1) again = true; scroll.loops.set(s.id, at); }
+        if (again || P.quiet > SCROLL.REST || P.seconds >= SCROLL.LONGEST) { P.end(); P = scroll.now = null; }
+    }
+    if (!P) {
+        if (!(R.loudness > 0.2)) return;
+        P = scroll.now = scrollKeep(new ScrollPiece());
+    }
+    const notes = sources.filter(s => s.kind === 'midi').map(s => s.rhythm);
+    P.hear(audio.beatData, audio.binToHz, R, dt, notes.length ? notes : null);
+}
+function scrollKeep (piece) {
+    const list = scroll.pieces;
+    if (list.length && list[list.length - 1].done && list[list.length - 1].seconds < SCROLL.LEAST) list.pop();
+    list.push(piece);
+    if (list.length > SCROLL.KEPT) list.shift();
+    return piece;
+}
+
+// The spectrum an analyser gives (2048 samples, no smoothing, in Rhythm's bytes), for sound that is not being played: of two
+// stretches at a time, a and b (2048 samples each), into the bytes of A and B.
+function spectrumReader () {
+    const N = 2048, re = new Float64Array(N), im = new Float64Array(N), cos = new Float64Array(N / 2), sin = new Float64Array(N / 2), bell = new Float64Array(N), order = new Uint16Array(N);
+    for (let i = 0; i < N; i++) { bell[i] = 0.42 - 0.5 * Math.cos(2 * Math.PI * i / N) + 0.08 * Math.cos(4 * Math.PI * i / N); order[i] = (order[i >> 1] >> 1) | (i & 1 ? N >> 1 : 0); }
+    for (let i = 0; i < N / 2; i++) { cos[i] = Math.cos(2 * Math.PI * i / N); sin[i] = -Math.sin(2 * Math.PI * i / N); }
+    const byte = power => power > 0 ? Math.max(0, Math.min(255, Math.floor(255 * (10 * Math.log10(power / (N * N)) - RHYTHM_MIN_DB) / (RHYTHM_MAX_DB - RHYTHM_MIN_DB)))) : 0;
+    return (a, b, A, B) => {
+        for (let i = 0; i < N; i++) { const j = order[i]; re[j] = a[i] * bell[i]; im[j] = b[i] * bell[i]; }
+        for (let size = 2; size <= N; size *= 2) {
+            const half = size / 2, by = N / size;
+            for (let i = 0; i < N; i += size) for (let j = i, k = 0; j < i + half; j++, k += by) {
+                const x = re[j + half] * cos[k] - im[j + half] * sin[k], y = re[j + half] * sin[k] + im[j + half] * cos[k];
+                re[j + half] = re[j] - x; im[j + half] = im[j] - y; re[j] += x; im[j] += y;
+            }
+        }
+        for (let k = 0; k < N / 2; k++) {
+            const m = (N - k) % N, ar = re[k] + re[m], ai = im[k] - im[m], br = im[k] + im[m], bi = re[m] - re[k];
+            A[k] = byte((ar * ar + ai * ai) / 4); B[k] = byte((br * br + bi * bi) / 4);
+        }
+    };
+}
+// how long an audio file plays, seconds; NaN if that cannot be told without decoding it
+const playingTime = file => new Promise(done => {
+    const el = new Audio(), url = URL.createObjectURL(file), end = seconds => { URL.revokeObjectURL(url); done(seconds); };
+    el.preload = 'metadata';
+    el.onloadedmetadata = () => end(el.duration);
+    el.onerror = () => end(NaN);
+    setTimeout(end, 3000, NaN);
+    el.src = url;
+});
+// Reads an audio file from end to end, a little in every frame, into a piece of its own, which can be looked at meanwhile.
+// begun: called with it when it is there.
+async function scrollRead (file, begun) {
+    const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext, data = await file.arrayBuffer(), context = new Offline(1, 1, 44100);
+    const sound = await new Promise((done, failed) => { const p = context.decodeAudioData(data, done, failed); if (p && p.catch) p.catch(failed); });
+    const N = 2048, rate = sound.sampleRate, hop = rate / 60, length = Math.min(sound.length, SCROLL.LONGEST * rate), frames = Math.floor(length / hop);
+    const channels = Array.from({ length: sound.numberOfChannels }, (_, i) => sound.getChannelData(i)), read = spectrumReader(), R = new Rhythm(rate / N, N / 2);
+    const part = [new Float32Array(N), new Float32Array(N)], bytes = [new Uint8Array(N / 2), new Uint8Array(N / 2)];
+    const piece = scrollKeep(new ScrollPiece(file.name.replace(/\.[^.]+$/, '')));
+    piece.whole = frames / 60;                  // how long it will be, seconds
+    if (begun) begun(piece);
+    let last = performance.now();
+    for (let f = 0; f < frames;) {
+        // (a third of the time, however long the frames are)
+        const now = performance.now(), until = now + Math.max(8, 0.33 * (now - last));
+        last = now;
+        while (f < frames && performance.now() < until) {
+            part.forEach((p, i) => {
+                const from = Math.round((f + i) * hop) - N;
+                p.fill(0);
+                for (const c of channels) for (let k = Math.max(0, -from); k < N && from + k < length; k++) p[k] += c[from + k] / channels.length;
+            });
+            read(part[0], part[1], bytes[0], bytes[1]);
+            for (let i = 0; i < 2 && f < frames; i++, f++) {
+                R.update(bytes[i], f * 1000 / 60, 1.5, 150);
+                if (piece.n || R.loudness > 0.05) piece.hear(bytes[i], rate / N, R, 1 / 60, null);
+            }
+        }
+        await new Promise(requestAnimationFrame);
+        if (!scroll.pieces.includes(piece)) return null;
+    }
+    piece.end();
+    return piece;
+}
+
+// ---- how the land lies
+
+// What of a piece is where, if a column takes up `step`. Returns that and { long: how long the land is, tops: how loud each range
+// gets, ranges: [{ ground, hills }], suns }
+function scrollLay (P, step) {
+    const m = SCROLL.RANGES.length, n = P.n;
+    landForms();
+    // how loud each range is, over a moment (`length`, in heights)
+    const soft = (v, length) => {
+        const k = 1 - Math.exp(-step / length), out = new Float32Array(n);
+        for (let i = 0, x = v[0] || 0; i < n; i++) out[i] = x += (v[i] - x) * k;
+        for (let i = n - 1, x = out[n - 1] || 0; i >= 0; i--) out[i] = x += (out[i] - x) * k;
+        return out;
+    };
+    const heard = SCROLL.RANGES.map((_, i) => { const v = new Float32Array(n); for (let k = 0; k < n; k++) v[k] = RHYTHM_AMP[P.loud[k * m + i]]; return soft(v, 0.012); });
+    const tops = heard.map(v => v.reduce((a, b) => Math.max(a, b), 0)), top = Math.max(...tops, RHYTHM_SILENCE * 10);
+    const ranges = heard.map((v, i) => {
+        // as high as the moment is loud, and the passage it is in: a quiet verse is low country, a chorus high mountains
+        const most = Math.max(tops[i], 0.01 * top), passage = soft(v, 0.22), all = Math.max(passage.reduce((a, b) => Math.max(a, b), 0), 0.005 * top), hills = [];
+        const high = v.map((a, k) => Math.pow(a / most, 0.45) * Math.pow(Math.min(1, passage[k] / all), 0.75));
+        // a mountain in every stretch, where it is loudest; of two that stand too close the higher
+        const gap = [0.31, 0.27, 0.25, 0.23, 0.22, 0.21, 0.21, 0.22][i], every = gap / step;
+        for (let j = 0; j * every < n; j++) {
+            let at = Math.floor(j * every);
+            for (let k = at, to = Math.min(n, (j + 1) * every); k < to; k++) if (high[k] > high[at]) at = k;
+            const hill = { x: (at + 0.5) * step, high: high[at] * (0.62 + 0.62 * scrollChance(i + 1, j)), wide: gap * (0.85 + 0.75 * scrollChance(i + 11, j)), form: Math.floor(scrollChance(i + 21, j) * landPeaks.length), back: scrollChance(i + 31, j) < 0.5 };
+            const last = hills[hills.length - 1];
+            if (last && hill.x - last.x < 0.5 * gap) { if (hill.high <= last.high) continue; hills.pop(); }
+            hills.push(hill);
+        }
+        return { ground: soft(high, 0.10), hills };
+    });
+    // The drums came back: where the bass is a good deal louder than just before, if that was heard at the time (see Rhythm's
+    // drop), and where it stays a great deal louder, if not.
+    const second = SCROLL.RATE, sums = new Float64Array(n + 1), often = Math.min(4 * second, n >> 1), found = [], suns = [];
+    for (let k = 0; k < n; k++) sums[k + 1] = sums[k] + heard[0][k] + heard[1][k];
+    const mean = (a, b) => (sums[Math.min(n, b)] - sums[Math.max(0, a)]) / Math.max(1, Math.min(n, b) - Math.max(0, a));
+    let full = 0, best = 0;
+    for (let k = 0; k + often <= n; k += second) { const loud = mean(k, k + often); if (loud > full) { full = loud; best = k + often / 2; } }
+    const rise = (k, over) => k < 6 * second || k > n - 2 * second ? 0 : (mean(k, k + over) - mean(k - over, k)) / (full || 1);
+    for (const k of P.drops) { const much = rise(k, 2 * second); if (much > 0.12) found.push({ k, much: 1 + much }); }
+    for (let k = 0; k < n; k++) {
+        const much = rise(k, 4 * second);
+        if (much > 0.4 && much >= rise(k - 1, 4 * second) && much > rise(k + 1, 4 * second)) found.push({ k, much });
+    }
+    // (the surest first, and none too near to another)
+    for (const { k } of found.sort((a, b) => b.much - a.much)) { const x = k * step + 0.10; if (suns.every(other => Math.abs(x - other) > 0.9)) suns.push(x); }
+    if (P.done && !suns.length && n > 20 * second) suns.push(best * step);
+    return { step, long: n * step, tops, ranges, suns };
+}
+
+// (all its ranges are up at once, so the near ones are lower than in the mode, or they would hide the others)
+const scrollTall = t => landTall(t) * (0.72 + 0.62 * t);
+// The heights of LAND.COLUMNS columns from `first` on, for the shader (see landRows).
+const scrollBytes = new Uint8Array(LAND.COLUMNS * LAND.RANGES * 4);
+function scrollRows (lay, first, open) {
+    const N = LAND.COLUMNS, m = lay.ranges.length, sum = landSum, last = LAND.OUTLINE, { step, long } = lay;
+    landWet.fill(0);
+    lay.ranges.forEach(({ ground, hills }, i) => {
+        const n = ground.length, from = (first + 0.5) * step, x = k => from + k * step;
+        for (let k = 0; k < N; k++) {
+            const g = first + k, h = 0.62 * (g < 0 || g >= n ? 0 : ground[g]) * landLowAt(0.37 * i + 0.5 * x(k));
+            sum[k] = h * h * h * h;
+        }
+        for (const hill of hills) {
+            const a = Math.max(0, Math.ceil((hill.x - hill.wide - from) / step)), b = Math.min(N - 1, Math.floor((hill.x + hill.wide - from) / step)), form = landPeaks[hill.form];
+            for (let k = a; k <= b; k++) {
+                const u = (x(k) - hill.x) / hill.wide, at = (hill.back ? 1 - u : 1 + u) * 0.5 * last, j = Math.min(last - 1, Math.max(0, Math.floor(at))), h = hill.high * (form[j] + (form[j + 1] - form[j]) * (at - j));
+                sum[k] += h * h * h * h;
+            }
+        }
+        // the land begins and ends in the mist (and where more is still to come it is only just rising)
+        for (let k = 0; k < N; k++) sum[k] = Math.sqrt(Math.sqrt(sum[k])) * stepUp(-0.10, 0.30, x(k)) * stepUp(long + (open ? 0 : 0.10), long - (open ? 0.12 : 0.30), x(k));
+        landPack(scrollBytes, i, sum, landWet, scrollTall(i / (m - 1)) / step);
+    });
+    return scrollBytes;
+}
+
+// ---- how it is painted
+
+// One tile of it, onto a canvas of its own. S: what is on the page (see scrollShow).
+function scrollPaint (S, tile) {
+    const { lay, high } = S, m = lay.ranges.length, N = LAND.COLUMNS, wide = S.tile + 2 * S.edge, long = wide / high, from = (tile.first - SCROLL.EDGE) * lay.step, night = S.night;
+    if (!S.target || S.target.width !== wide || S.target.height !== high) {
+        releaseTarget(S.target); releaseTarget(S.sheet);
+        S.target = createFBO(wide, high, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+        S.sheet = createFBO(Math.round(wide * Math.min(1, 1600 / wide)), Math.round(high * Math.min(1, 1600 / wide)), gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    }
+    drawSheet(S.sheet, long, from);
+    S.rows = landTexture(S.rows, scrollRows(lay, tile.first - SCROLL.EDGE, S.open));
+    for (let i = 0; i < LAND.RANGES; i++) {
+        const t = Math.min(1, i / (m - 1)), zoom = landZoom(t);
+        landRange.set([landFoot(t) + 0.02, scrollTall(t), t, (i + 0.5) / LAND.RANGES], i * 4);
+        landPlace.set([from / zoom + 1.7 * i, zoom, i < m ? 1 : 0, 0.61 * i], i * 4);
+    }
+    // the geese of the minute that is nearest to the middle of the tile
+    const minute = Math.max(1, Math.round((from + long / 2) / lay.step / SCROLL.RATE / 60)), geese = minute * 60 * SCROLL.RATE * lay.step;
+    for (let k = 0; k < LAND.GEESE; k++) {
+        const back = Math.ceil(k / 2), side = k % 2 ? 1 : -1, shown = k < minute + 2 && geese < lay.long;
+        landGeese.set([shown ? (geese - from - 0.034 * back - 0.005 * side) / long : -9, 0.90 + 0.015 * back * side - 0.010 * back, 0.0165 - 0.0008 * back, 0.22 + 0.5 * scrollChance(minute, k)], k * 4);
+    }
+    // (the land has one sun: where a tile has two in it, each gets the part of it that is nearer)
+    const suns = lay.suns.filter(x => x > from - 0.1 && x < from + long + 0.1).sort((a, b) => a - b);
+    gl.enable(gl.SCISSOR_TEST);
+    for (let k = 0, left = 0; k < Math.max(1, suns.length); k++) {
+        const right = k + 1 < suns.length ? Math.round(((suns[k] + suns[k + 1]) / 2 - from) * high) : wide;
+        gl.scissor(left, 0, right - left, high);
+        landPaint(S.target, {
+            rows: S.rows, sheet: S.sheet, mist: S.sheet, thick: 0, strong: 1, night, ink: S.ink, drift: [0, 0], water: [0, 1, 0, 0],
+            sun: suns.length ? [(suns[k] - from) / long, 0.86, 0.052, 1] : [0, 0, 0.052, 0],
+        });
+        left = right;
+    }
+    gl.disable(gl.SCISSOR_TEST);
+    // onto the page: without what is beyond its edges, and the right way up
+    const w = tile.width, h = high, pixels = S.pixels && S.pixels.length === w * h * 4 ? S.pixels : S.pixels = new Uint8Array(w * h * 4), picture = new ImageData(w, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, S.target.fbo);
+    gl.readPixels(S.edge, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    for (let y = 0; y < h; y++) picture.data.set(pixels.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+    tile.canvas.width = w; tile.canvas.height = h;
+    const c = tile.canvas.getContext('2d');
+    c.putImageData(picture, 0, 0);
+    c.translate(-tile.first * lay.step * high, 0);
+    scrollWrite(c, S);
+}
+
+const scrollTime = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const scrollDay = d => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(x => String(x).padStart(2, '0'));
+const scrollClock = d => [d.getHours(), d.getMinutes()].map(x => String(x).padStart(2, '0'));
+
+// What is written on it: the time along its upper edge and, at its end, what it is, and a seal. c: a canvas to draw on, moved
+// so that the land begins at 0.
+function scrollWrite (c, S) {
+    const { lay, high: h, piece: P } = S, second = SCROLL.RATE * lay.step * h, ink = S.night[0] ? '222, 228, 238' : '38, 34, 32', face = getComputedStyle(document.body).fontFamily;
+    const type = (size, alpha, weight = 500) => { c.font = `${weight} ${(size * h).toFixed(1)}px ${face}`; c.fillStyle = `rgba(${ink}, ${alpha})`; };
+    const label = second * 30 > 1.5 * h ? 30 : 60, line = Math.max(1, 0.0014 * h);
+    type(0.017, 0.55);
+    c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+    for (let s = 0; s <= P.seconds + 0.01; s += label / 3) {
+        const named = s % label === 0;
+        c.fillRect(s * second - line / 2, 0, line, (named ? 0.018 : 0.009) * h);
+        if (named) c.fillText(scrollTime(s), s * second, 0.040 * h);
+    }
+    if (S.open) return;
+
+    // a line written downwards: Chinese sign by sign, anything else turned on its side. Returns where it ends.
+    const down = (text, x, y, size, alpha, weight, room) => {
+        type(size, alpha, weight);
+        if (/[\u2e80-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(text)) {
+            const signs = [...text], most = Math.floor(room / (1.16 * size));
+            if (signs.length > most) signs.splice(most - 1, signs.length, '…');
+            for (const sign of signs) { c.fillText(sign, x, y + 0.86 * size * h); y += 1.16 * size * h; }
+            return y;
+        }
+        const long = c.measureText(text).width;
+        if (long > room * h) { size = Math.max(0.55 * size, size * room * h / long); type(size, alpha, weight); }
+        while (text.length > 4 && c.measureText(text).width > room * h) text = text.slice(0, -2).trimEnd() + '…';
+        c.save();
+        c.translate(x, y); c.rotate(Math.PI / 2);
+        c.textAlign = 'left'; c.textBaseline = 'middle';
+        c.fillText(text, 0, 0);
+        const end = y + c.measureText(text).width;
+        c.restore();
+        return end;
+    };
+    const x = (lay.long + 0.36) * h, top = 0.16 * h, day = scrollDay(P.at).join('.'), clock = scrollClock(P.at).join(':');
+    const end = down(P.name || day, x, top, 0.040, 0.86, 600, 0.50);
+    down(`${P.name ? day : clock}  ${scrollTime(P.seconds)}`, x - 0.052 * h, top, 0.0185, 0.62, 500, 0.6);
+    const a = 0.062 * h, left = x - a / 2, y = end + 0.036 * h;
+    c.fillStyle = 'rgba(188, 52, 38, 0.94)';
+    c.fillRect(left, y, a, a);
+    c.strokeStyle = S.night[0] ? '#0b0c0f' : '#f0eada'; c.lineWidth = 0.082 * a; c.lineCap = 'round';
+    c.beginPath();
+    for (let k = 0; k <= 60; k++) { const turn = k / 60 * 2.6 * 2 * Math.PI, r = (0.03 + 0.33 * k / 60) * a; c.lineTo(left + a / 2 + r * Math.cos(turn), y + a / 2 + r * Math.sin(turn)); }
+    c.stroke();
+}
+
+// How a piece is going to be painted, `high` pixels high at most, and what of it has to be painted (again).
+// S: { piece, night, ink } and what an earlier call left in it.
+function scrollPlan (S, high) {
+    const P = S.piece, seconds = Math.max(P.seconds, P.done ? 0 : P.whole || 0, 1), open = !P.done;
+    let speed = SCROLL.SPEED;
+    while (seconds * speed > SCROLL.LENGTH) speed /= 2;
+    // (phones draw nothing larger than 16 million pixels)
+    if (!open) high = Math.min(high, Math.floor(Math.sqrt((isMobile() ? 16e6 : 60e6) / (SCROLL.HEAD + seconds * speed + SCROLL.TAIL))));
+    const edge = Math.round(SCROLL.EDGE * speed / SCROLL.RATE * high), tile = edge * SCROLL.TILE / SCROLL.EDGE;     // whole pixels, or the tiles would not meet
+    const again = !S.lay || S.high !== high || S.tile !== tile || S.open !== open, before = S.lay && S.lay.tops;
+    Object.assign(S, { high, edge, tile, open, lay: scrollLay(P, tile / SCROLL.TILE / high) });
+    const step = S.lay.step, head = Math.ceil(SCROLL.HEAD / step), columns = head + Math.ceil(seconds * SCROLL.RATE + (open ? 0.12 : SCROLL.TAIL) / step);
+    const louder = !before || S.lay.tops.some((v, i) => Math.abs(v - before[i]) > 0.07 * before[i]);
+    const from = again || louder ? -1e9 : S.n - Math.ceil(0.8 / step);
+    if (again) S.tiles = [];
+    S.n = P.n;
+    S.width = Math.ceil(columns * tile / SCROLL.TILE);
+    for (let k = 0; k * tile < S.width; k++) {
+        const t = S.tiles[k] || (S.tiles[k] = { first: k * SCROLL.TILE - head, canvas: document.createElement('canvas'), fresh: false }), width = Math.min(tile, S.width - k * tile);
+        if (!t.width) { t.canvas.width = width; t.canvas.height = high; }
+        if (t.width !== width || t.first + SCROLL.TILE > from) t.fresh = false;
+        t.width = width;
+    }
+    return S;
+}
+// The inks: the mode's own while it plays, or else black with a breath of indigo.
+function scrollStyle () {
+    const own = currentTrajectory === 'SHANSHUI';
+    return { night: own ? landNight() : [0, 0, 0], ink: landInk(own ? PALETTE : PRESETS.SHANSHUI._palette) };
+}
+function scrollRelease (S) {
+    releaseTarget(S.target); releaseTarget(S.sheet);
+    if (S.rows) gl.deleteTexture(S.rows);
+}
+const nextFrame = () => new Promise(requestAnimationFrame);
+// A piece as one picture, a canvas; of one that is still going on, what there is of it.
+async function scrollPicture (P) {
+    if (!P.done) { P = Object.assign(new ScrollPiece(P.name), P, { power: P.power.slice(), loud: P.loud.slice(), drops: P.drops.slice() }); P.end(); }
+    const S = scrollPlan({ piece: P, ...scrollStyle() }, 1200), whole = document.createElement('canvas');
+    whole.width = S.width; whole.height = S.high;
+    const c = whole.getContext('2d');
+    for (let k = 0; k < S.tiles.length; k++) {
+        scrollPaint(S, S.tiles[k]);
+        c.drawImage(S.tiles[k].canvas, k * S.tile, 0);
+        S.tiles[k].canvas.width = 0;
+        await nextFrame();
+    }
+    scrollRelease(S);
+    return whole;
+}
+
+// ---- on the page
+
+const scrollPart = name => document.getElementById('scroll-' + name);
+function setScroll (on) {
+    scrollPart('view').classList.toggle('hidden', !on);
+    scrollPart('toggle').classList.toggle('active', on);
+    if (scroll.view) { scrollRelease(scroll.view); scroll.view = null; }
+    scrollPart('roll').textContent = '';
+    if (on) scrollShow(scroll.pieces[scroll.pieces.length - 1] || null, true);
+}
+// Shows a piece; newest: and the next one as soon as it begins.
+function scrollShow (piece, newest = false) {
+    if (scroll.view) scrollRelease(scroll.view);
+    scroll.view = { piece, newest, laid: 0, follow: !!piece && !piece.done && !piece.whole, ...scrollStyle() };
+    scrollPart('roll').textContent = '';
+    scrollPart('view').classList.toggle('night', !!scroll.view.night[0]);
+    scrollPart('save').textContent = t('Save picture');
+    scrollPart('save').disabled = !piece;
+    scrollNote('');
+    scrollList();
+}
+function scrollNote (text) { const el = scrollPart('note'); if (el.textContent !== text) el.textContent = text; }
+function scrollList () {
+    const list = scrollPart('pieces');
+    list.textContent = '';
+    if (scroll.pieces.length > 1) for (const P of scroll.pieces) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = P.name || scrollClock(P.at).join(':');
+        b.classList.toggle('active', !!scroll.view && scroll.view.piece === P);
+        b.addEventListener('click', () => scrollShow(P));
+        list.appendChild(b);
+    }
+    scroll.listed = scroll.pieces.length;
+}
+// Once a frame, while it is on the page.
+function scrollTend () {
+    const S = scroll.view;
+    if (!S) return;
+    const latest = scroll.pieces[scroll.pieces.length - 1], P = S.piece, now = performance.now();
+    if (latest && (!P || (S.newest && latest !== P))) { scrollShow(latest, true); return; }
+    if (scroll.listed !== scroll.pieces.length) scrollList();
+    if (!P) { scrollPart('info').textContent = ''; scrollNote(t('Nothing heard yet. Play some music, and it is painted from left to right as it goes by; or pick an audio file, and the whole song is painted at once.')); return; }
+    if (!landReady()) { if (landPrograms.state === 'failed') scrollNote(t('This graphics card cannot paint it.')); return; }
+    const strip = scrollPart('strip'), roll = scrollPart('roll');
+    if (P.n && (!S.lay || S.open === P.done || (P.n !== S.n && now - S.laid > 500))) {
+        const old = S.tiles;
+        scrollPlan(S, Math.min(1000, Math.max(480, Math.round(strip.clientHeight * Math.min(2, window.devicePixelRatio || 1)))));
+        if (S.tiles !== old) roll.textContent = '';
+        for (const tile of S.tiles) if (!tile.canvas.parentNode) roll.appendChild(tile.canvas);
+        S.laid = now;
+    }
+    if (!S.lay) return;
+    // one tile in a frame, those in view first
+    const scale = strip.clientHeight / S.high, seen = tile => { const k = S.tiles.indexOf(tile) * S.tile * scale; return k < strip.scrollLeft + strip.clientWidth && k + S.tile * scale > strip.scrollLeft; };
+    const stale = S.tiles.filter(tile => !tile.fresh), tile = stale.find(seen) || stale[0];
+    if (tile) { scrollPaint(S, tile); tile.fresh = true; }
+    if (S.follow) strip.scrollLeft = strip.scrollWidth;
+    const info = (P.name || `${scrollDay(P.at).join('-')} ${scrollClock(P.at).join(':')}`) + ' · ' + scrollTime(P.seconds) + (P.done ? '' : ' · ' + (P.whole ? t('Reading…') : t('Listening…')));
+    if (scrollPart('info').textContent !== info) scrollPart('info').textContent = info;
+}
+async function scrollSave () {
+    const S = scroll.view, button = scrollPart('save');
+    if (!S || !S.piece || !S.piece.n || button.disabled) return;
+    // a phone gives it to the share sheet, from where it goes to the photos or to someone; that has to happen soon after a tap
+    const share = async file => {
+        try { await navigator.share({ files: [file] }); }
+        catch (e) { if (e.name !== 'AbortError') { S.file = file; button.textContent = t('Ready: tap to share'); return; } }
+        S.file = null; button.textContent = t('Save picture');
+    };
+    if (S.file) { share(S.file); return; }
+    // (the web view of the Android app can neither share a picture nor download one)
+    if (/; wv\)/.test(navigator.userAgent) && !navigator.canShare) { scrollNote(t('The Android app can’t save pictures yet. In the browser it works.')); return; }
+    button.disabled = true; button.textContent = t('Painting…');
+    try {
+        const P = S.piece, picture = await scrollPicture(P), blob = await new Promise(done => picture.toBlob(done, 'image/jpeg', 0.92));
+        picture.width = 0;
+        if (!blob) throw new Error('no picture');
+        const name = `swirl ${P.name || scrollDay(P.at).join('-') + ' ' + scrollClock(P.at).join('.')}.jpg`.replace(/[\\/:*?"<>|]/g, '_'), file = new File([blob], name, { type: 'image/jpeg' });
+        button.disabled = false; button.textContent = t('Save picture');
+        if (isPhoneOrTablet() && navigator.canShare && navigator.canShare({ files: [file] })) { await share(file); return; }
+        const url = URL.createObjectURL(blob);
+        downloadURI(name, url);
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        button.textContent = t('Saved ✓');
+    } catch (e) {
+        console.warn('Scroll not saved:', e);
+        button.textContent = t('See console');
+    }
+    button.disabled = false;
+    setTimeout(() => { if (!S.file) button.textContent = t('Save picture'); }, 1600);
+}
+function initScroll () {
+    const strip = scrollPart('strip'), input = scrollPart('input');
+    scrollPart('toggle').addEventListener('click', () => setScroll(!scroll.view));
+    scrollPart('close').addEventListener('click', () => setScroll(false));
+    scrollPart('save').addEventListener('click', scrollSave);
+    scrollPart('again').addEventListener('click', () => {
+        if (scroll.now) { scroll.now.end(); scroll.now = null; }
+        if (scroll.view) scroll.view.newest = true;
+    });
+    scrollPart('file').addEventListener('click', () => input.click());
+    input.addEventListener('change', async () => {
+        const file = input.files[0];
+        input.value = '';
+        if (!file) return;
+        scrollPart('info').textContent = file.name + ' · ' + t('Reading…');
+        // (it is decoded as a whole, which would take more memory than a phone has)
+        if (await playingTime(file) > SCROLL.LONGEST) { scrollNote(t('That is longer than 15 minutes. Play it instead, and it is painted as it goes by.')); return; }
+        try { await scrollRead(file, piece => scrollShow(piece)); }
+        catch (e) { console.warn('Scroll: file not read:', e); scrollNote(t('Couldn’t read that file.')); }
+    });
+    window.addEventListener('keydown', e => { if (e.key === 'Escape' && scroll.view) setScroll(false); });
+    // along it: a finger, the wheel either way, or dragging it with the mouse; at its end it stays with what is still coming
+    strip.addEventListener('scroll', () => { if (scroll.view && scroll.view.piece) scroll.view.follow = !scroll.view.piece.whole && strip.scrollLeft + strip.clientWidth > strip.scrollWidth - 60; }, { passive: true });
+    strip.addEventListener('wheel', e => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { strip.scrollLeft += e.deltaY; e.preventDefault(); } }, { passive: false });
+    let held = null;
+    strip.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' && e.button === 0) { held = e.clientX + strip.scrollLeft; strip.setPointerCapture(e.pointerId); } });
+    strip.addEventListener('pointermove', e => { if (held !== null) strip.scrollLeft = held - e.clientX; });
+    for (const end of ['pointerup', 'pointercancel']) strip.addEventListener(end, () => { held = null; });
 }
 
 // The rigs RANDOM and MIX play (see RIGS). Those drawn round the middle of the screen go one at
@@ -6656,14 +7742,588 @@ const RIGS = {
             }
         },
     },
+    // ---------------------------------------------------------------- SHANSHUI
+    // Mountains in ink on paper (see LANDSCAPE). A kick draws one up out of the near ranges and sends a wave
+    // along all of them; a snare puts up a group of steep pillars farther back. The farthest summits are the
+    // notes, low ones to the left and high ones to the right, so a melody runs along the skyline. What is
+    // sustained lifts the ground: the bass in front, the treble far off. On the drop the highest mountain of
+    // all rises in the middle distance, and a red sun behind it. In the valleys lies mist: it gathers where the
+    // music is quiet, and every mountain that rises pushes it aside.
+    SHANSHUI: {
+        init: () => ({ own: 1, n: 0, side: 1, at: 0.5, kick: null, wave: null, notes: [], drop: 0 }),
+        frame (c) {
+            const { R, S, F, r } = c, L = landscape(), P = L.play, near = [1, 2, 0, 3];
+            P.low = Math.max(P.low, c.level(R.low.level)); P.mid = Math.max(P.mid, c.level(R.mid.level)); P.high = Math.max(P.high, c.level(R.high.level));
+            P.loud = Math.max(P.loud, c.seen); P.kick = Math.max(P.kick, Math.min(1.2, R.low.env));
+            const low = c.arrive(R.low), hat = c.arrive(R.high);
+            P.hat = Math.max(P.hat, Math.min(1, hat));
+            const foot = i => landFoot(i / (LAND.RANGES - 1)), stir = (i, x, h) => {
+                // the mist parts where a mountain rises
+                for (const s of [-1, 1]) splatPush(x + s * 0.09, foot(i) + 0.05, s * F * 0.2 * h, F * 0.04 * h, r * 14);
+            };
+
+            if (R.low.struck) {
+                const i = near[S.n % 4], x = (0.24 + S.n * 0.618034) % 1;
+                S.n++;
+                S.at = i ? 0.05 + 0.9 * x : x < 0.5 ? 0.5 * x : 1 - 0.5 * (1 - x);          // the nearest keep to the sides, or there would be nothing to see behind them
+                S.kick = landRaise(i, S.at, 0.30 + 0.12 * Math.random(), 0);
+                S.wave = landWave(i, S.at, 0);
+                S.range = i;
+            }
+            if (low > 0 && S.kick) {
+                const h = c.hit(R.low.strength);
+                S.kick.high = S.kick.unit * Math.min(1.35, 0.22 + 0.62 * h);
+                S.wave.strong = Math.min(1.3, h);
+                stir(S.range, S.at, low);
+            }
+            if (R.snare > 0) {
+                const h = c.hit(R.snare), i = 4 + (S.n % 2), x = 0.06 + 0.88 * ((S.at + 0.42 + 0.16 * Math.random()) % 1);
+                landRaise(i, x, 0.19 + 0.06 * Math.random(), Math.min(1.3, 0.40 + 0.5 * h), { pillars: true, quick: 2.4, soft: 0.26, stand: 1.3, sink: 0.7 });
+                landWave(i, x, 0.5 * Math.min(1.3, h));
+                stir(i, x, 0.6 * h);
+            }
+            if (R.tones) R.tones.forEach((tone, k) => {
+                if (!(tone.hit > 0)) return;
+                let m = S.notes[k];
+                if (!m || !L.ranges.some(g => g.hills.includes(m))) m = S.notes[k] = landRaise(6 + k % 3, 0.07 + 0.86 * k / 11, 0.10 + 0.05 * Math.random(), 0, { quick: 1.3, soft: 0.5, stand: 0.9, sink: 0.9 });
+                m.high = Math.max(m.high * 0.7, m.unit * (0.5 + 0.8 * Math.min(1.2, tone.hit)));
+                m.stand = m.age + 0.9;
+            });
+            const own = c.own(2.4);
+            if (own > 0) {
+                const x = (0.3 + S.n++ * 0.618034) % 1;
+                landRaise(near[S.n % 4], 0.05 + 0.9 * x, 0.36, 0.3 + 0.7 * own, { quick: 0.5, soft: 0.9, stand: 3, sink: 2 });
+            }
+            if (R.drop) {
+                const x = S.drop++ % 2 ? 0.63 : 0.37;
+                landRaise(3, x, 0.52, 1.45, { quick: 1.1, soft: 0.32, stand: 7, sink: 3 });
+                landWave(3, x, 1.3);
+                L.sun.x = 1 - x + (x < 0.5 ? 0.08 : -0.08); L.sun.left = 16;
+                for (let k = 0; k < 6; k++) stir(1 + k, k % 2 ? 0.25 : 0.75, 0.9 * c.punch);
+            }
+
+            // the mist: three banks of it drift in the valleys, thicker where there is less to hear, on a light wind
+            const thick = (0.22 + 0.30 * (1 - c.seen) + (gathering ? 0.4 * gathering.depth : 0)) * c.step;
+            for (let k = 0; k < 3; k++) {
+                const i = [1.6, 3.4, 5.6][k], x = 0.5 + 0.55 * Math.sin(c.t * (0.13 + 0.04 * k) + k * 2.1), v = thick * [0.12, 0.16, 0.12][k];
+                dotDye(x, foot(i) + 0.06, { r: v, g: v, b: v }, r * 14);
+                splatPush((c.t * 0.07 + k * 0.37) % 1, foot(i) + 0.05, F * 0.018 * c.step, 0, r * 8);
+            }
+        },
+    },
 };
 
 // ============================================================
+// BAR CLOCK — which beat of the bar it is, for what should fall on its first (see WASH, AUTOPLAY).
+//
+// A BeatClock, and for each of four beats in a row what speaks for it being the first: a snare falls on the
+// second and the fourth, and so does the clap that lies on top of a kick, which leaves those two brighter than their
+// neighbours; a kick falls more often on the first than on any other; the chord changes with the bar; and
+// after a break the drums come back on the first (Rhythm's drop), which is the surest sign there is. A good
+// guess, not more: music in three has no first beat here, and where nothing tells the beats apart it is one
+// of them, always the same.
+// ============================================================
+class BarClock {
+    constructor () {
+        this.clock = new BeatClock();
+        this.signs = new Float32Array(4);       // what speaks for each
+        this.one = 0;                           // which of the four it is
+        this.beat = 0;                          // the clock's, when it was last heard: at another pace all of this begins again
+        this.quiet = 1e9;
+        this.kick = -1e9;                       // when the last one fell
+        this.last = null;                       // the beat being played
+        this.sound = [0, 1, 2].map(() => new Float32Array(72)); this.frames = 0;    // its spectrum so far, and those of the two before it
+        this.change = 0.1;                      // how much one usually differs from the one before the last
+        this.edge = [0, 0, 0, 0];               // what clap, snare and hats sound like just before this beat and as it falls: how much, in how many frames
+        this.bright = 0; this.brights = 0;      // how much brighter it got on the last one, and usually gets
+    }
+
+    // Whether there is a beat to go by.
+    get steady () { return this.clock.sure >= 4 && this.quiet < 4 * this.clock.beat; }
+
+    // t: seconds. R: the rhythm it follows. bytes, binHz: its spectrum (see Rhythm).
+    hear (t, dt, R, bytes, binHz) {
+        const C = this.clock, signs = this.signs;
+        C.hear(t, dt, R);
+        this.quiet = R.quiet;
+        if (!this.beat || Math.abs(C.beat / this.beat - 1) > 0.05) { this.beat = C.beat; signs.fill(0); }
+        this.beat += (C.beat - this.beat) * Math.min(1, dt / 2);
+        const at = C.at + C.owed, n = Math.round(at), place = k => ((k % 4) + 4) % 4, fade = Math.exp(-dt / (48 * C.beat));
+        for (let k = 0; k < 4; k++) signs[k] *= fade;
+
+        // the hits that are on a beat
+        if (Math.abs(at - n) < 0.17) {
+            const kick = Math.pow(Math.min(1.3, R.low.hit), 2), snare = Math.pow(Math.min(1.3, R.snare), 2);
+            signs[place(n)] += 0.5 * kick - 0.5 * snare;
+            signs[place(n + 2)] -= 0.25 * kick + 0.5 * snare;
+            signs[place(n + 1)] += 0.5 * snare - 0.125 * kick; signs[place(n - 1)] += 0.5 * snare - 0.125 * kick;
+            if (R.drop && t - this.kick > 2.5 * C.beat) signs[place(n)] += 5;
+        }
+        if (R.low.hit > 0.3) this.kick = t;
+        // the claps
+        if (bytes) {
+            const near = at - n, E = this.edge, from = Math.round(1200 / binHz), to = Math.round(6000 / binHz);
+            if (near > -0.25 && near < 0.2) {
+                let sum = 0;
+                for (let k = from; k < to; k++) sum += RHYTHM_AMP[bytes[k]];
+                E[near < 0 ? 0 : 2] += sum; E[near < 0 ? 1 : 3]++;
+            } else if (E[1] && E[3]) {
+                const bright = Math.max(0, E[2] / E[3] - E[0] / E[1]), back = Math.min(1.5, Math.max(-1.5, (bright - this.bright) / (this.brights || 1e9)));
+                const beat = near >= 0.2 ? n : n - 1;
+                signs[place(beat + 1)] += 0.4 * back; signs[place(beat - 1)] += 0.4 * back; signs[place(beat)] -= 0.4 * back; signs[place(beat + 2)] -= 0.4 * back;
+                this.brights += (Math.max(bright, this.bright) - this.brights) * (this.brights ? 0.12 : 1);
+                this.bright = bright; E.fill(0);
+            }
+        }
+        // The chord: a beat sounds unlike the last but one (which had the same drums) where a bar has begun between them, so on its first and its second.
+        const beat = Math.floor(at);
+        if (beat !== this.last) {
+            if (this.frames > 3 && beat === this.last + 1 && this.quiet < 8 * C.beat) {
+                const [now, , before] = this.sound, mean = v => v.reduce((a, b) => a + b, 0) / v.length, a = mean(now), b = mean(before);
+                let ab = 0, aa = 0, bb = 0;
+                for (let k = 0; k < now.length; k++) { ab += (now[k] - a) * (before[k] - b); aa += (now[k] - a) ** 2; bb += (before[k] - b) ** 2; }
+                if (aa > 0 && bb > 0) {
+                    const differs = 1 - ab / Math.sqrt(aa * bb), much = Math.min(2.5, differs / this.change), ended = this.last;
+                    this.change += (Math.max(0.01, differs) - this.change) * 0.12;
+                    signs[place(ended)] += 0.6 * much; signs[place(ended - 1)] += 0.6 * much; signs[place(ended - 2)] -= 0.6 * much; signs[place(ended - 3)] -= 0.6 * much;
+                }
+            }
+            this.last = beat; this.frames = 0;
+            this.sound.unshift(this.sound.pop().fill(0));
+        }
+        if (bytes && at - beat > 0.12) {
+            const from = Math.round(80 / binHz), now = this.sound[0];
+            for (let k = 0; k < now.length; k++) now[k] += bytes[from + k];
+            this.frames++;
+        }
+
+        let best = this.one;
+        for (let k = 0; k < 4; k++) if (signs[k] > signs[best] + (best === this.one ? 4 : 0)) best = k;
+        this.one = best;
+    }
+
+    // Seconds until the next beat that is at least `least` seconds away; every: 4 for a first one of a bar, 2 for a first or a third, 1 for any.
+    until (least, every = 1) {
+        const C = this.clock, at = C.at + C.owed, first = this.one % every;
+        return (first + every * Math.ceil((at + least / C.beat - first) / every) - at) * C.beat;
+    }
+}
+
+// ============================================================
+// BUILD-UP — before a chorus or a drop the music gathers itself, and the picture does so with it: it is drawn
+// in towards the middle and the dark closes round it; and with the first kick everything flies apart again.
+//
+// What is heard as gathering (BuildUp): the kick has stopped, and since then something grows that is not just
+// another chord: rolls come faster than the drums usually do, the drums or the noise get louder, or the sound
+// climbs, as it does with a riser or an opening filter. A break in which nothing grows is only a break. It is over
+// when a kick as big as the others falls on the first beat of a bar, or after a silence, or when the kicks are
+// back to their usual pace: a roll on the toms falls on every beat, and is none of these.
+// ============================================================
+class BuildUp {
+    constructor () {
+        this.tension = 0;                   // how far it has built up, 0..1
+        this.freed = 0;                     // on the frame the drums come back: how far it had
+        this.beats = 0;                     // for how many beats it has been building
+        this.kick = null; this.snare = null;    // how loud those usually get, dB
+        this.known = 0;                     // how many kicks it has heard, up to ten: what has not been there cannot be missed
+        this.last = -1e9;                   // when the last of them fell, s
+        this.gaps = [];                     // the time between them, lately
+        this.struck = -1e9; this.judged = true; this.after = 0; this.hushed = false;    // the low hit being looked at: when, how long after the last one, and whether nothing at all was played before it
+        this.called = -1e9;                 // when Rhythm last called a drop
+        this.loud = true;                   // whether the lows are anywhere near as loud as a kick
+        this.any = -1e9; this.lowest = -1e9;    // the last hit of any kind, and the last low one of some size
+        this.hits = []; this.lows = [];     // when drums (not hats) were struck in the last beats, and which of that was low
+        this.pace = null;                   // how many of them there usually are in a beat
+        this.waiting = 0;                   // since when a kick is back that may be part of a roll
+        this.cell = new Float32Array(5); this.frames = 0;   // what was heard in this tenth of a second: low, body, air (power), and how high it lies
+        this.usual = null;                  // the same as it usually is
+        this.past = [];                     // the tenths since the last kick
+        this.grown = 0;                     // what has grown since, 0 to 1 and more
+    }
+
+    // R: the rhythm it follows. bars: a BarClock that has heard this frame. bytes, binHz: its spectrum.
+    hear (t, dt, R, bars, bytes, binHz) {
+        const { low, mid, high } = R, C = bars.clock, sure = C.sure >= 4, beat = sure ? C.beat : 0.5;
+        // how loud each range is: low, mid, high, bass
+        const amp = RHYTHM_RANGES.map(r => {
+            const from = Math.max(1, Math.round(r.lo / binHz)), to = Math.min(bytes.length - 1, Math.round(r.hi / binHz));
+            let sum = 0;
+            for (let k = from; k <= to; k++) sum += RHYTHM_AMP[bytes[k]];
+            return sum / (to - from + 1);
+        });
+        const dB = a => 20 * Math.log10(Math.max(a, 1e-7)), lows = dB(amp[0]), mids = dB(amp[1]);
+        const lately = (list, long) => { while (list.length && t - list[0] > long) list.shift(); return list.length; };
+        const top = (was, now) => was === null ? now : now > was ? was + (now - was) * (1 - Math.exp(-dt / 0.05)) : was - 0.25 * dt;
+        this.kick = top(this.kick, lows); this.snare = top(this.snare, mids);
+        this.freed = 0;
+
+        // what is struck
+        const big = low.struck && lows > this.kick - 20, quiet = t - this.any > 0.8 * beat;
+        if ((big || (mid.struck && mids > this.snare - 18)) && t - (this.hits[this.hits.length - 1] || 0) > 0.05) this.hits.push(t);
+        if (big) this.lows.push(t);
+        if (big || mid.struck || high.struck) this.any = t;
+        const pace = lately(this.hits, 1.5 * beat) / 1.5, toms = stepUp(0.8, 1.8, lately(this.lows, 1.5 * beat) / 1.5);
+        if (R.drop) this.called = t;
+        this.loud = lows > this.kick - 12;
+        if (low.struck) {
+            this.struck = t; this.judged = false; this.after = t - this.lowest; this.hushed = quiet;
+            if (big) this.lowest = t;
+        }
+
+        // Is that a kick, one as big as the others? (Smaller will do where the kicks had gone missing.)
+        if (!this.judged && t - this.struck > 0.1) this.judged = true;
+        if (!this.judged && lows > this.kick - (t - this.called < 0.07 ? 12 : 7)) {
+            this.judged = true; this.lowest = this.struck;
+            const at = C.at + C.owed - bars.one, phase = at - 4 * Math.floor(at / 4);
+            let back = true;
+            if (this.tension > 0.12 && (this.missing > 0.3 || this.waiting)) {
+                back = !sure || phase < 0.25 || phase > 3.86 || this.hushed || (this.waiting && this.after > 0.85 * beat);
+                if (back) { this.freed = this.tension; this.tension = 0; } else if (!this.waiting) this.waiting = t;
+            } else this.waiting = 0;
+            if (back) this.start(t);
+        }
+        if (this.waiting && t - this.waiting > 4.2 * beat) this.start(t);
+
+        // how long it has been missing, next to the longest it usually pauses
+        const every = Math.min(4 * beat, this.gaps.length >= 3 ? Math.max(...this.gaps) : 2 * beat);
+        this.missing = this.known >= 6 ? stepUp(1.12, 1.55, (t - this.last) / every) : 0;
+
+        this.listen(amp, bytes, binHz, beat, t - this.last > 0.6 * beat, toms);
+        if (this.pace === null && this.known > 5) this.pace = pace;
+        if (this.missing < 0.02) this.pace += (pace - this.pace) * (1 - Math.exp(-dt / 6));
+        const to = this.missing * Math.min(1, this.grown + (this.pace === null ? 0 : 0.65 * stepUp(0.8, 2.2, pace - this.pace)));
+        // it lets go slowly where nothing more grows, more slowly yet in the silence before the drums come, and soon where they never stopped
+        const slow = to > this.tension ? 0.3 : this.missing < 0.5 && !this.waiting ? 0.6 : t - this.any > 0.5 * beat ? 6 : 2.5;
+        this.tension += (to - this.tension) * (1 - Math.exp(-dt / slow));
+        this.beats = this.tension > 0.12 ? this.beats + dt / beat : 0;
+    }
+
+    // A kick: the next passage without one begins here.
+    start (t) {
+        if (t - this.last < 4) this.gaps.push(t - this.last);
+        if (this.gaps.length > 8) this.gaps.shift();
+        this.known = Math.min(10, this.known + 1);
+        this.last = t; this.waiting = 0; this.past.length = 0; this.grown = 0;
+    }
+
+    // What has grown since the last kick: how loud the last beat is, and how high it lies, next to the quietest bar of the
+    // break, a bar being as loud as its loudest beat: chords that come and go do not grow. And only as far as it is the
+    // most there has been, which a voice is not that has only paused. Air there may be more of from the beginning: a roll
+    // of a beat or two has no quiet bar before it, so that is compared with what is usual as well.
+    listen (amp, bytes, binHz, beat, missed, toms) {
+        const cell = this.cell, from = Math.round(250 / binHz), to = Math.min(bytes.length, Math.round(14000 / binHz));
+        cell[0] += amp[0] ** 2; cell[1] += (6 * amp[3]) ** 2 + (105 * amp[1]) ** 2; cell[2] += amp[2] ** 2;
+        for (let k = from; k < to; k++) { const a = RHYTHM_AMP[bytes[k]] / k; cell[3] += a; cell[4] += a * Math.log2(k / from); }
+        if (++this.frames < 6) return;
+        const dB = p => 10 * Math.log10(p + 1e-14), read = (c, n) => [dB(c[0] / n), dB(c[1] / n), dB(c[2] / n), c[4] / (c[3] || 1)];
+        const heard = Float32Array.from(cell, v => v / this.frames);
+        cell.fill(0); this.frames = 0;
+        if (!this.usual) this.usual = heard.slice();
+        else if (this.missing < 0.02) heard.forEach((v, k) => { this.usual[k] += (v - this.usual[k]) * 0.025; });
+        if (!missed) return;
+        const past = this.past, n = Math.max(2, Math.round(beat * 10));
+        past.push(heard);
+        if (past.length > 80 + n) past.shift();
+        if (past.length <= n) return;
+        // the sound of every beat's length of it, one beginning at each tenth of a second
+        const beats = [];
+        for (let i = 0; i + n <= past.length; i++) {
+            const sum = new Float32Array(5);
+            for (let j = i; j < i + n; j++) for (let k = 0; k < 5; k++) sum[k] += past[j][k];
+            beats.push(read(sum, n));
+        }
+        const N = beats.length, now = beats[N - 1], usual = read(this.usual, 1), floor = [this.kick - 22, usual[1] - 12, usual[2] - 10, 0];
+        const skip = Math.min(2 * n, N >> 2), bar = Math.max(1, Math.min(4 * n, (N - skip) >> 1));       // (what rings on from before the break is not its beginning)
+        const more = (k, was = 1e9) => {
+            const at = i => Math.max(floor[k], beats[i][k]), top = (i, m) => { let most = at(i); for (let j = 1; j < m; j++) most = Math.max(most, at(i + j)); return most; };
+            for (let i = skip; i + bar < N || i === skip; i++) was = Math.min(was, top(i, bar));
+            return Math.max(0, at(N - 1) - was - 2 * (top(skip, N - skip) - at(N - 1)));
+        };
+        const louder = Math.max(0.8 * toms * more(0), more(1), more(2, Math.max(usual[2], now[2] - 9)));
+        const higher = Math.max(now[1], now[2] + 10) < usual[1] - 22 ? 0 : more(3);         // (what is left of a sound as it dies away does not count)
+        this.grown = stepUp(2, 8.5, louder) + 0.8 * stepUp(0.1, 0.6, higher);
+    }
+}
+
+const BUILD = {
+    DARK: 0.96, DUSK: [0.62, 0.68, 0.66],   // how much of the light the edges lose at most; and how much of each colour, on paper
+    PULL: 0.85, WIND: 0.30,                 // how fast the picture is drawn in, e-folds a second, and wound up, radians a second
+    FLING: 2.7, SPIN: 1.2, OUT: 0.17,       // how fast it flies apart and unwinds, and in how long that has died to a third, s
+    LIGHT: 0.8, GLEAM: 0.1,                 // how much brighter it is where the light runs out over it; and on paper, which is white already
+};
+// (What is on, or left of it: `gathering`, further up.)
+const build = { ear: new BuildUp(), at: 0, side: 1 };
+
+const buildPrograms = { state: 'none' };
+// What is on the screen times the light that is left there: that is in rgb, plus a where it is more than there was.
+const buildSource = `
+    precision highp float;
+    varying vec2 vUv;
+    uniform vec4 gather;        // how far it has been drawn together; how far out the light has run, and how strong it is
+    uniform vec3 lost;          // how much of each colour goes at the edge
+    uniform vec2 shape;         // the screen, a little rounder than it is
+
+    void main () {
+        float r = length((2.0 * vUv - 1.0) * shape), far = (r - gather.y) / 0.32;
+        float shade = gather.x * (0.20 + 0.80 * smoothstep(mix(1.0, 0.10, gather.x), mix(2.0, 1.30, gather.x), r));
+        vec3 light = (1.0 - shade * lost) * (1.0 + gather.z * exp(-far * far));
+        light += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 160.0;     // (or the shade would show its steps)
+        float more = step(1.004, max(light.r, max(light.g, light.b)));
+        gl_FragColor = vec4(light - more, more);
+    }
+`;
+
+// Once a frame, before anything asks what the rhythm is.
+function buildTend () {
+    const audio = window.__audio, R = audio && audio.ready && audio.mainRhythm, now = performance.now(), dt = Math.min(0.1, (now - build.at) / 1000), E = build.ear, much = config.BUILD_UP;
+    build.at = now;
+    if (!R) E.tension = E.freed = 0;
+    else {
+        wash.bars.hear(now / 1000, R.dt, R, audio.beatData, audio.binToHz);
+        E.hear(now / 1000, R.dt, R, wash.bars, audio.beatData, audio.binToHz);
+        // it knows better than the rhythm what the drop is: after a passage it has followed, and not where the lows only seem loud because all is quiet
+        if (much > 0 && E.known >= 6) R.drop = E.freed > 0.12 || (R.drop && E.loud);
+    }
+    // the longer it goes on the closer it gets: a fill of a bar draws it together little more than half as far as a build-up of four
+    const to = much * E.tension * (0.6 + 0.4 * stepUp(2, 10, E.beats));
+    let G = gathering;
+    if (!G) {
+        if (to < 0.02) return;
+        G = gathering = { depth: 0, hold: 0, holdV: 0, pace: 0, turn: 0, fling: 0, out: 9, side: build.side = -build.side };
+    }
+    if (E.freed && much > 0) { G.fling = G.depth; G.out = 0; } else G.out += dt;
+    G.depth += (to - G.depth) * (1 - Math.exp(-dt / (to > G.depth ? 0.25 : G.out < 1 ? 0.06 : 0.35)));
+    const left = G.fling * Math.exp(-G.out / BUILD.OUT);
+    // the mist in the mountains is no picture that could be drawn together: there it is the mountains that crouch
+    const flat = landShows() ? 0 : 1;
+    G.pace = flat * (BUILD.FLING * left - BUILD.PULL * G.depth);
+    G.turn = flat * G.side * (BUILD.SPIN * left - BUILD.WIND * G.depth);
+    // what a mode draws in shapes of its own holds back like a spring, and shoots past where it was as it is let go
+    const steps = Math.ceil(dt / 0.01), h = dt / steps;
+    for (let i = 0; i < steps; i++) { G.holdV += (190 * (G.depth - G.hold) - 11 * G.holdV) * h; G.hold += G.holdV * h; }
+    if (to === 0 && G.depth < 0.004 && G.out > 1.5 && Math.abs(G.hold) < 0.004) gathering = null;
+}
+
+// Over the finished picture: the dark that has closed round it, and the light that runs out over it when it is let go.
+function drawBuild () {
+    const G = gathering, paper = lightShows(), light = G.out < 1 ? (paper ? BUILD.GLEAM : BUILD.LIGHT) * G.fling * Math.exp(-G.out / 0.16) : 0;
+    if ((G.depth < 0.004 && light < 0.01) || !programsReady(buildPrograms, screenVertexSource, { build: buildSource })) return;
+    const { program, uniforms } = buildPrograms.build, wide = gl.drawingBufferWidth / gl.drawingBufferHeight, D = BUILD.DARK;
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.DST_COLOR, gl.SRC_ALPHA, gl.ZERO, gl.ONE);
+    gl.useProgram(program);
+    gl.uniform4f(uniforms.gather, G.depth, 2.4 * (1 - Math.exp(-G.out / 0.16)), light, 0);
+    gl.uniform3f(uniforms.lost, ...(paper ? BUILD.DUSK : [D, D, D]));
+    gl.uniform2f(uniforms.shape, 1 + 0.4 * Math.max(0, wide - 1), 1 + 0.4 * Math.max(0, 1 / wide - 1));
+    blit(null);
+    gl.disable(gl.BLEND);
+}
+
+// ============================================================
+// WASH — how one scene gives way to the next.
+//
+// Whoever changes the mode, the filter, the material or the composition says so through changeScene(). The
+// picture is kept as it is at that moment, the change is made behind it, and then the new picture washes the
+// old one off: it comes from the button that was pressed, or in from an edge, or, when the drums come back,
+// out of the middle. Its front runs ahead in tongues, pushes the old picture before it, and drags out in
+// streaks what it has run over; and the new mode's colours come in with it.
+//
+// It sets out at once, however far away the beat is, and arrives with it: slowly at first, and the last of the old picture is gone
+// as the beat falls. That is the first beat of a bar if there is one near enough (see BarClock).
+//
+// Lengths are in heights of the picture, from its lower left corner.
+// ============================================================
+const WASH = {
+    LEAST: 0.45, MOST: 1.4,     // seconds it may take, for a hand that waits
+    FREE: 0.8,                  // and what it takes without a beat
+    BEATS: 2,                   // how many beats before it lands autoplay lets one go
+    BURST: 0.42,                // seconds, out of the middle
+    TRAIL: 0.62,                // how far behind its front it drags what it has run over
+    TONGUES: 0.40,              // how far ahead of the rest of it the front runs, at most
+    PATIENCE: 4,                // seconds a scene has to get its shaders ready
+};
+const washSource = `
+    precision highp float;
+    precision highp sampler2D;
+
+    varying vec2 vUv;
+    uniform sampler2D uPicture;     // the old one
+    uniform float aspectRatio;
+    uniform vec4 front;             // where it comes from; how far it has got from there; and where it was when it began
+    uniform vec4 water;             // which wash this is (any number); the length its lanes are counted on; how much is left of what it drags; 1: the old picture is on paper
+
+    float chance (vec2 p) { p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
+    float noise (vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(chance(i), chance(i + vec2(1.0, 0.0)), f.x), mix(chance(i + vec2(0.0, 1.0)), chance(i + 1.0), f.x), f.y);
+    }
+
+    void main () {
+        vec2 here = vec2(vUv.x * aspectRatio, vUv.y);
+        // it never runs quite straight, and winds as it goes
+        vec2 away = here + 0.045 * vec2(sin(here.y * 5.3 + water.x), cos(here.x * 4.7 + water.x)) - front.xy;
+        float r = length(away), come = front.z - front.w, wind = 0.30 * sin(2.3 * r + water.x) + 0.14 * sin(5.9 * r - 1.7 * water.x);
+        vec2 along = away / max(r, 0.0001), across = vec2(-along.y, along.x), lane = (along * cos(wind) + across * sin(wind)) * water.y + water.x;
+        // it runs in tongues, round at the tip, some a good way ahead of the others
+        float broad = abs(2.0 * noise(lane * 1.3 + 0.25 * come) - 1.0), narrow = abs(2.0 * noise(lane * 4.1 + 7.0 - 0.6 * come) - 1.0);
+        float hair = mix(0.5, noise(lane * 40.0 + 3.0), smoothstep(0.15, 0.9, r));
+        float x = r - front.z - ${WASH.TONGUES.toFixed(3)} * smoothstep(0.0, 1.0, come) * (1.0 * (broad - 0.4) + 0.3 * (narrow - 0.4));
+
+        // ahead of it the old picture is pushed along and swirls a little; behind, it is drawn out
+        float push = 0.30 * (0.5 + 1.0 * narrow) * smoothstep(0.0, 0.35, come) * exp(-max(x, 0.0) / 0.22), behind = max(-x, 0.0);
+        vec2 from = here - along * (push - 0.86 * behind) + across * 0.05 * (noise(here * 5.0 + water.x) - 0.5) * exp(-abs(x) / 0.16);
+        vec3 old = texture2D(uPicture, vec2(from.x / aspectRatio, from.y)).rgb;
+
+        // the colour gathers along the edge of the water
+        float rim = exp(-pow((x - 0.006) / 0.010, 2.0)) + 0.35 * exp(-pow((x - 0.05) / 0.04, 2.0));
+        old *= mix(1.0 + 0.9 * rim, 1.0 - 0.42 * rim, water.w);
+
+        float trail = min(${WASH.TRAIL.toFixed(3)}, 0.7 * come) * (0.10 + 1.5 * (1.0 - narrow) * hair), left = 1.0 - smoothstep(0.0, trail, behind);
+        float there = x > 0.0 ? 1.0 : water.z * left * left * (0.35 + 0.65 * smoothstep(0.25, 0.75, hair));
+        gl_FragColor = vec4(old * there, there);
+    }
+`;
+
+const washPrograms = { state: 'none' };
+function washReady () { return programsReady(washPrograms, screenVertexSource, { wash: washSource }); }
+// next: what is to be changed (see changeScene). bars: where the beats are. (The wash that is on: `washing`, further up.)
+const wash = { next: null, bars: new BarClock(), born: performance.now() };
+
+// Changes the scene: `change` does it, before the next frame is drawn. from: the button that was pressed, or 'MIDDLE', 'LEFT',
+// 'RIGHT', 'TOP' or 'BOTTOM', or nothing: then one of the edges. seconds: how long it is to take, if that is known.
+function changeScene (change, from = null, seconds = 0) {
+    wash.next = { changes: [...(wash.next ? wash.next.changes : []), change], from, seconds };
+}
+
+// How long it takes if someone is waiting for it: to the first beat of a bar if that is near enough, or else to the third, or to any.
+function washLanding () {
+    if (wash.bars.steady) for (const every of [4, 2, 1]) { const left = wash.bars.until(WASH.LEAST, every); if (left <= WASH.MOST) return left; }
+    return WASH.FREE;
+}
+// Whether what is on now has the shaders it needs.
+function sceneReady () { return currentTrajectory !== 'SHANSHUI' || landReady() || landPrograms.state === 'failed'; }
+
+function washBegin ({ changes, from, seconds }) {
+    const look = () => [currentTrajectory, currentPresetName, config.MATERIAL, config.COMPOSITION, filterState.name].join();
+    const before = look(), mode = currentTrajectory, light = pageLight, glass = { ...filterState };
+    let picture = null;
+    if (config.WASH && washReady()) {
+        // what is on the screen, with an earlier wash if one is still on
+        render(null);
+        if (washing) drawWash();
+        picture = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, picture);
+        for (const [name, value] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, name, value);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, 0);
+    }
+    for (const change of changes) change();
+    if (!picture) return;
+    if (look() === before) { gl.deleteTexture(picture); return; }        // (it was on already)
+    if (washing) gl.deleteTexture(washing.picture);
+
+    // where it comes from: a point, and how far from that it begins
+    const wide = canvas.width / canvas.height, edges = { LEFT: [-1.1, 0.5], RIGHT: [wide + 1.1, 0.5], TOP: [wide / 2, 2.1], BOTTOM: [wide / 2, -1.1], MIDDLE: [wide / 2, 0.5] };
+    let [x, y] = edges[from] || edges[pickOne(wide > 1 ? ['LEFT', 'RIGHT', 'LEFT', 'RIGHT', 'TOP', 'BOTTOM'] : ['TOP', 'BOTTOM', 'TOP', 'BOTTOM', 'LEFT', 'RIGHT'])], start = from === 'MIDDLE' ? 0 : 1.1;
+    const b = from && from.getBoundingClientRect && from.getBoundingClientRect();
+    if (b && b.width) {             // (or it is a button that is hidden)
+        const c = canvas.getBoundingClientRect();
+        x = Math.min(wide, Math.max(0, (b.left + b.width / 2 - c.left) / c.height)); y = Math.min(1, Math.max(0, 1 - (b.top + b.height / 2 - c.top) / c.height)); start = 0;
+    }
+    const corners = [[0, 0], [wide, 0], [0, 1], [wide, 1]], far = (px, py) => Math.hypot(px - x, py - y), middle = Math.atan2(0.5 - y, wide / 2 - x);
+    const turns = corners.map(([px, py]) => { const d = Math.atan2(py - y, px - x) - middle; return Math.atan2(Math.sin(d), Math.cos(d)); });
+    washing = {
+        picture, light, glass, x, y, start, front: start, come: 0, left: 1, seed: 1 + 60 * Math.random(),
+        reach: Math.max(...corners.map(([px, py]) => far(px, py))) - start + 0.55 * WASH.TONGUES,
+        tabs: far(0.76 * wide, 0.92),       // (their middle: what is written there has to be dark on a light picture)
+        span: from === 'MIDDLE' ? [-Math.PI, Math.PI] : [middle + Math.min(...turns), middle + Math.max(...turns)],
+        streams: Array.from({ length: 11 }, () => ({ much: Math.pow(Math.random(), 1.5), at: 0.8 * (Math.random() - 0.5), bend: 6.28 * Math.random() })), burst: from === 'MIDDLE', seconds, long: 0, age: 0, last: performance.now(), waits: performance.now(),
+    };
+    // nothing of the old mode's dye under the new picture
+    if (currentTrajectory !== mode) for (const { fbo } of [dye.read, dye.write]) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+}
+
+// Once a frame, before the music draws.
+function washTend () {
+    const audio = window.__audio, R = audio && audio.ready && audio.mainRhythm, now = performance.now();
+    // the shaders it needs, early; and in a while those of the landscape, where that costs no frame (see programsReady)
+    washReady();
+    if (landPrograms.state !== 'ready' && now - wash.born > 6000 && gl.getExtension('KHR_parallel_shader_compile')) landReady();
+    if (wash.next) { const next = wash.next; wash.next = null; washBegin(next); }
+
+    const W = washing;
+    if (!W) return;
+    const dt = (now - W.last) / 1000;
+    W.last = now;
+    if (W.waits) {
+        if (!sceneReady() && now - W.waits < 1000 * WASH.PATIENCE) return;
+        W.waits = 0; W.long = W.seconds || (W.burst ? WASH.BURST : washLanding());
+    } else W.age += dt;
+    if (R && R.drop && !W.burst) W.long = Math.min(W.long, W.age + 0.08);       // the drums are back: here already
+    const u = W.come = Math.min(1, W.age / W.long), was = W.front;
+    W.front = W.start + W.reach * (W.burst ? 1 - Math.pow(1 - u, 1.7) : 0.52 * u + 0.48 * Math.pow(u, 2.2));
+    W.left = 1 - stepUp(0.72, 1, u);
+    if (u < 1) washPaint(W, was, Math.min(0.05, dt));
+    // the filters the browser puts over the whole canvas: the old one goes, and then the new one comes
+    if (W.glass.name !== filterState.name) {
+        const lies = F => F.name !== 'NONE' && !SHADER_FILTERS[F.name], turn = !lies(filterState) ? 1 : lies(W.glass) ? 0.5 : 0;
+        if (u < turn) showGlass(W.glass, 1 - u / turn); else showGlass(filterState, turn < 1 ? (u - turn) / (1 - turn) : 1);
+    }
+    if (u < 1) return;
+    gl.deleteTexture(W.picture);
+    washing = null;
+}
+
+// The new mode's colours come in with it: streams of dye close behind its front, some stronger than others, and a push the way it
+// runs. was: where the front was a frame ago.
+function washPaint (W, was, dt) {
+    const wide = canvas.width / canvas.height, n = W.streams.length, step = dt * 60, push = 0.05 * AUDIO.SPLAT_FORCE * step * (1 - W.come);
+    // (what fades slowly has to come in thinner)
+    const much = 0.5 * Math.min(1, config.DENSITY_DISSIPATION / 3), size = 0.10, apart = (W.span[1] - W.span[0]) / n;
+    W.streams.forEach((stream, k) => {
+        const at = (k + 0.5 + stream.at) / n, runs = Math.max(1, Math.ceil((W.front - was) / 0.03));
+        for (let i = 0; i < runs; i++) {
+            const r = was + (W.front - was) * (i + 1) / runs - 0.07, angle = W.span[0] + (W.span[1] - W.span[0]) * at + 0.10 * Math.sin(5 * r + stream.bend) + 0.05 * Math.sin(13 * r + 2 * stream.bend);
+            const dx = Math.cos(angle), dy = Math.sin(angle), x = (W.x + dx * r) / wide, y = W.y + dy * r;
+            if (r < 0.01 || x < -0.03 || x > 1.03 || y < -0.03 || y > 1.03) continue;
+            // (where they are close together, near where they come from, there is less in each)
+            dotDye(x, y, rigColor(much * stream.much * Math.pow(Math.min(1, r * apart / 0.10), 1.5) * (W.front - was) / runs / 0.05, at), size * (0.4 + 1.3 * stream.much));
+            if (i === 0 && k % 2) splatPush(x, y, dx * push, dy * push, 1);
+        }
+    });
+    flushStamps();
+}
+
+// Over the new picture: what is still there of the old one.
+function drawWash () {
+    const W = washing, { program, uniforms } = washPrograms.wash;
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(program);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, W.picture);
+    gl.uniform1i(uniforms.uPicture, 0);
+    gl.uniform1f(uniforms.aspectRatio, gl.drawingBufferWidth / gl.drawingBufferHeight);
+    gl.uniform4f(uniforms.front, W.x, W.y, W.front, W.start);
+    gl.uniform4f(uniforms.water, W.seed, W.start + 0.6 * W.reach, W.left, W.light ? 1 : 0);
+    blit(null);
+    gl.disable(gl.BLEND);
+}
+
+// ============================================================
 // AUTOPLAY — a VJ that never tires. It changes the whole scene — mode,
-// filter, material, composition — on the beat: every four bars (on the sixteenth
-// kick), at once on a drop, and on a timer when there is no beat to follow. Picking
-// any of them by hand takes the controls back. It leaves the paper alone: a sheet
-// lighting up in a dark room is something to choose, not to be surprised by.
+// filter, material, composition — every four bars, so that the new one has come in
+// as the first beat of a bar falls (see WASH; without that, on the sixteenth kick), at
+// once on a drop, and on a timer when there is no beat to follow. Picking
+// any of them by hand takes the controls back. It leaves the paper alone, and shows the
+// mountains only by night: a sheet lighting up in a dark room is something to choose, not
+// to be surprised by.
 // ============================================================
 const AUTOPLAY = { on: false, since: 0, kicks: 0, last: 0, solid: null };
 // the filters it uses, and the intensity and scale each looks best at
@@ -6674,7 +8334,10 @@ const AUTOPLAY_FILTERS = {
 };
 
 function autoplayScene () {
-    applyPreset(pickOne(Object.keys(PRESETS), [currentPresetName]));
+    const m = Math.random();
+    config.MATERIAL = m < 0.6 ? 'DEFAULT' : m < 0.8 ? 'CHROME' : 'OIL';
+    applyMaterial();
+    applyPreset(pickOne(Object.keys(PRESETS), [currentPresetName, config.MATERIAL === 'DEFAULT' ? 'SHANSHUI' : null]));
     if (Math.random() < 0.5) filterState.name = 'NONE';         // half the time, the picture as it is
     else {
         const name = pickOne(Object.keys(AUTOPLAY_FILTERS), [filterState.name]);
@@ -6683,9 +8346,6 @@ function autoplayScene () {
         if (isGlassFilter(name)) loadGlassPreset(name);
     }
     applyFilter();
-    const m = Math.random();
-    config.MATERIAL = m < 0.6 ? 'DEFAULT' : m < 0.8 ? 'CHROME' : 'OIL';
-    applyMaterial();
     const k = Math.random();
     config.COMPOSITION = k < 0.6 ? 'PLAIN' : k < 0.8 ? 'MIRROR' : 'PUSH';
     applyComposition();
@@ -6700,11 +8360,16 @@ function autoplayTick () {
     AUTOPLAY.last = now;
     const a = window.__audio, R = a && a.ready && a.mainRhythm, kick = !!R && solidKick(AUTOPLAY, R);
     if (kick) AUTOPLAY.kicks++;
-    if ((kick && AUTOPLAY.kicks % 16 === 0 && AUTOPLAY.since >= 6) || (R && R.drop && AUTOPLAY.since >= 3) || AUTOPLAY.since >= 16) {
-        autoplayScene();
-        rigRetrigger = kick;
-        AUTOPLAY.since = 0; AUTOPLAY.kicks = 0;
+    const { bars } = wash, beat = bars.clock.beat, drop = R && R.drop && AUTOPLAY.since >= 3;
+    let due = (kick && AUTOPLAY.kicks % 16 === 0 && AUTOPLAY.since >= 6) || AUTOPLAY.since >= 16, left = 0;
+    if (config.WASH && bars.steady) {
+        // it sets out a little before the first beat of a bar, the fourth since the last one landed
+        left = bars.until(0.6 * WASH.BEATS * beat, 4);
+        due = left <= WASH.BEATS * beat && AUTOPLAY.since + left > Math.max(6, 15.5 * beat);
     }
+    if (!due && !drop) return;
+    changeScene(() => { autoplayScene(); rigRetrigger = kick; }, drop ? 'MIDDLE' : null, drop ? 0 : left);
+    AUTOPLAY.since = 0; AUTOPLAY.kicks = 0;
 }
 
 // Surround on or off (see SURROUND): the switch beside autoplay, the panel's toggle, and the Sources
@@ -6721,7 +8386,7 @@ function setAutoplay (on) {
     AUTOPLAY.on = on; AUTOPLAY.since = 0; AUTOPLAY.kicks = 0; AUTOPLAY.last = performance.now();
     const b = document.getElementById('autoplay-toggle');
     if (b) b.classList.toggle('active', on);
-    if (on && !was) autoplayScene();            // a new scene straight away, so the switch shows
+    if (on && !was) changeScene(() => autoplayScene(), b);            // a new scene straight away, so the switch shows
 }
 
 // ============================================================
@@ -6927,6 +8592,23 @@ const PRESETS = {
         BRIGHTNESS: 1,
         HIGHLIGHTS: 0.6,
     },
+    SHANSHUI: {
+        _trajectory: 'SHANSHUI',        // mountains in ink on paper, raised by the drums
+        _palette: { mode: 'SINGLE', singleHue: 0.53, singleRange: 0.06 },     // black ink with a breath of indigo (FULL: mineral blue and green)
+        DENSITY_DISSIPATION: 0.9,       // the fluid is the mist, and lingers
+        VELOCITY_DISSIPATION: 0.8,
+        PRESSURE: 0.8,
+        CURL: 8,
+        SPLAT_RADIUS: 0.3,
+        BLOOM: false,
+        BLOOM_INTENSITY: 0.4,
+        BLOOM_THRESHOLD: 0.5,
+        SUNRAYS: false,
+        SUNRAYS_WEIGHT: 0.5,
+        SHADING: false,
+        BRIGHTNESS: 1,                  // how strong the ink is
+        HIGHLIGHTS: 0.6,
+    },
     MIX: {
         _trajectory: 'MIX',            // two or three effects at once, each in its own colours
         _palette: { mode: 'FULL' },
@@ -7008,6 +8690,7 @@ const STRINGS = {
         'present': '展示',
         'autoplay': '自动播放',
         'surround': '环绕',
+        'handscroll': '长卷',
         'OFF': '关',
         'Flow': '流彩',
         'Smoke': '烟雾',
@@ -7020,6 +8703,7 @@ const STRINGS = {
         'Comet': '流星',
         'Pulse': '脉冲',
         'Bounce': '跳珠',
+        'Shanshui': '山水',
         'Mix': '混合',
         'None': '无',
         'Frost': '磨砂',
@@ -7040,6 +8724,28 @@ const STRINGS = {
         'Plain': '原样',
         'Mirror': '镜像',
         'Push in': '向前推进',
+
+        // ── Handscroll ──────────────────────────────────────────
+        'Handscroll': '长卷',
+        'Close': '关闭',
+        'Save picture': '保存图片',
+        'Paint an audio file': '画一个音频文件',
+        'Begin a new one now': '从现在重新开始',
+        'Near mountains: bass. Far ones: treble. A red sun: the drums come back. Wild geese: another minute has passed.':
+            '近山是低音，远山是高音。红日升在鼓重新进来的地方，每过一分钟飞过一行雁。',
+        'Near mountains: bass. Far ones: treble. A full moon: the drums come back. Wild geese: another minute has passed.':
+            '近山是低音，远山是高音。圆月升在鼓重新进来的地方，每过一分钟飞过一行雁。',
+        'That is longer than 15 minutes. Play it instead, and it is painted as it goes by.':
+            '这个文件超过 15 分钟。直接播放它，长卷会边放边画。',
+        'Nothing heard yet. Play some music, and it is painted from left to right as it goes by; or pick an audio file, and the whole song is painted at once.':
+            '还没有听到声音。放一首歌，它会从左到右一点点画出来；也可以选一个音频文件，一次画完整首。',
+        'This graphics card cannot paint it.': '这台设备的显卡画不了长卷。',
+        'Couldn’t read that file.': '读不了这个文件。',
+        'The Android app can’t save pictures yet. In the browser it works.': '安卓 App 里还不能保存图片，用浏览器打开网站就可以。',
+        'Listening…': '正在听…',
+        'Reading…': '正在读…',
+        'Painting…': '正在画…',
+        'Ready: tap to share': '画好了，点一下分享',
 
         // ── Source picker / overlay ─────────────────────────────
         'Audio-reactive fluid simulation. Enable your microphone to begin.':
@@ -7185,6 +8891,12 @@ const STRINGS = {
         'PUSH': '向前推进',
         'Mirrors': '镜面数',
         'Composition speed': '构图速度',
+        'Flowing changes': '流动换场',
+        'Build-up': '高潮前蓄力',
+        'A new mode, filter, material or composition flows in over the old picture and washes it off, and has done so as a beat falls, on the first one of a bar if that is near enough. Off = it changes at once.':
+            '换模式、滤镜、材质或构图时，新画面流进来把旧画面冲走，正好在一拍落下时流完；小节第一拍离得够近时，就落在第一拍。关掉就立刻切换。',
+        'What the picture does ahead of a drop. While the kick is away and the music grows, it draws together towards the middle and darkens; as the drums come back it lets go all at once. Higher = drawn tighter, 0 = it does nothing until the drop.':
+            '高潮来之前画面做什么。底鼓停下、音乐一点点往上走的时候，画面向中间收紧、变暗；鼓一回来就一下子放开。越高 = 收得越紧，0 = 高潮来了才有反应。',
 
         'Mode': '模式',
         'Base hue': '基础色相',
@@ -7232,6 +8944,7 @@ const STRINGS = {
         'COMET': '流星',
         'PULSE': '脉冲',
         'BOUNCE': '跳珠',
+        'SHANSHUI': '山水',
         'Band threshold': '频段阈值',
         'Splat force': '喷溅力度',
         'Volume gain': '音量增益',
@@ -7295,15 +9008,15 @@ const STRINGS = {
         'Canvas background color. Tip: pure black (#000000) makes additive colors pop the most.':
             '画面背景色。提示:纯黑 (#000000) 让叠加颜色最鲜明。',
 
-        'How the dye is turned into a picture. DEFAULT = glowing pigment (uses Shading, Bloom and Sunrays). CHROME = liquid metal: density becomes a surface that mirrors a studio environment. OIL = oil slick: iridescent interference colors follow the film thickness. CHROME and OIL ignore Shading, Bloom and Sunrays. PAPER = ink on xuan paper: the more dye, the more ink; Brightness sets how heavy it is. All of them combine with any filter and composition.':
-            '染料如何变成画面。默认 = 发光颜料(使用着色、泛光和光线)。液态铬 = 液态金属:密度变成反射摄影棚环境的表面。油膜 = 浮油:彩虹干涉色随膜厚变化。液态铬和油膜会忽略着色、泛光和光线。宣纸 = 宣纸上的彩墨:染料越多,墨越浓;用「亮度」调墨的浓淡。它们都可以与任意滤镜和构图叠加。',
+        'How the dye is turned into a picture. DEFAULT = glowing pigment (uses Shading, Bloom and Sunrays). CHROME = liquid metal: density becomes a surface that mirrors a studio environment. OIL = oil slick: iridescent interference colors follow the film thickness. CHROME and OIL ignore Shading, Bloom and Sunrays. PAPER = ink on xuan paper: the more dye, the more ink; Brightness sets how heavy it is. All of them combine with any filter and composition. SHANSHUI is on paper anyway; CHROME and OIL make it night there: mountains of silver, or of an oil film, under the moon.':
+            '染料如何变成画面。默认 = 发光颜料(使用着色、泛光和光线)。液态铬 = 液态金属:密度变成反射摄影棚环境的表面。油膜 = 浮油:彩虹干涉色随膜厚变化。液态铬和油膜会忽略着色、泛光和光线。宣纸 = 宣纸上的彩墨:染料越多,墨越浓;用「亮度」调墨的浓淡。它们都可以与任意滤镜和构图叠加。山水本来就画在宣纸上；选液态铬或油膜时那里入夜：月下的银色山峦，或是泛着油彩的山。',
         'CHROME / OIL only. How strongly density differences tilt the surface. 0 = flat mirror, higher = deeper ripples and sharper highlights.':
             '仅液态铬 / 油膜。密度差异使表面倾斜的程度。0 = 平面镜,越高 = 起伏越深、高光越锐利。',
         'CHROME / OIL only. How much of the palette color the surface keeps. 0 = pure silver / pure interference colors, 1 = fully tinted by the dye.':
             '仅液态铬 / 油膜。表面保留多少调色板颜色。0 = 纯银色 / 纯干涉色,1 = 完全染上染料的颜色。',
 
-        'How the picture is laid out. PLAIN = as the mode draws it. MIRROR = seen through a kaleidoscope that turns slowly. PUSH = you fly into it: the whole picture keeps growing towards you, faster on every kick. Works with every mode, material and filter.':
-            '画面怎样铺在屏幕上。原样 = 模式本来的样子。镜像 = 透过一个慢慢转动的万花镜看。向前推进 = 朝画面里飞:整个画面不断迎面放大,每个底鼓都会快一下。可与任意模式、材质和滤镜叠加。',
+        'How the picture is laid out. PLAIN = as the mode draws it. MIRROR = seen through a kaleidoscope that turns slowly. PUSH = you fly into it: the whole picture keeps growing towards you, faster on every kick. Works with every mode, material and filter. In SHANSHUI, MIRROR is a lake in front of the mountains, and PUSH walks into them.':
+            '画面怎样铺在屏幕上。原样 = 模式本来的样子。镜像 = 透过一个慢慢转动的万花镜看。向前推进 = 朝画面里飞:整个画面不断迎面放大,每个底鼓都会快一下。可与任意模式、材质和滤镜叠加。在山水里,镜像是山前的一片湖,向前推进是往山里走。',
         'MIRROR only. How many times the picture repeats round the middle, each time with its mirror image.':
             '仅镜像。画面绕中心重复多少次,每次都带着自己的镜像。',
         'How fast the mirrors turn, or how fast the picture comes towards you. 0 = the mirrors stand still / nothing moves.':
@@ -7334,8 +9047,8 @@ const STRINGS = {
         'Extra Gaussian blur layered on top of the displaced canvas. 0 = sharp glass, 2+ = thick frosted look. Mostly used by MOLTEN; great companion to all glass modes.':
             '叠加在位移后画面之上的额外高斯模糊。0 = 锐利玻璃,2+ = 厚磨砂感。主要用于熔融效果,也适合所有玻璃模式。',
 
-        'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = drops falling into a pond on the beat, their rings spreading and crossing. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare. BOUNCE = drops that leap out of a ring of liquid, each at its own pace and for its own notes.':
-            '喷溅遵循的路径。随机 = 每两小节在节拍上换一种效果。混合 = 两三种效果同时出现,每四小节换掉其中一种；有多路音源时，可在「音源」里给每一路指定自己的效果。锚点 = 固定锚点。利萨如 = 编织闭合曲线。轨道 = 同心环。正弦波 = 水平轨道。烟雾 = 鼓点点燃的烟柱。墨色 = 踩着节拍写下的笔触。彩虹 = 每个底鼓升起一道彩虹,军鼓点亮一束棱镜光。水母 = 随底鼓游动的水母。涟漪 = 随节拍落进池塘的水滴，一圈圈涟漪扩散、交错。漩涡 = 每个底鼓卷入一条新旋臂的星系。万花筒 = 随节拍一圈圈画出的曼陀罗。流星 = 流星雨,每个底鼓一颗流星。脉冲 = 底鼓向外推出圆环,军鼓向内收拢。跳珠 = 从液体环里拔起的液滴，各有各的节奏，也各应各的音高。',
+        'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = drops falling into a pond on the beat, their rings spreading and crossing. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare. BOUNCE = drops that leap out of a ring of liquid, each at its own pace and for its own notes. SHANSHUI = mountains in ink on paper: a near one rises on every kick, steep pillars on the snare, and the notes are the summits on the skyline.':
+            '喷溅遵循的路径。随机 = 每两小节在节拍上换一种效果。混合 = 两三种效果同时出现,每四小节换掉其中一种；有多路音源时，可在「音源」里给每一路指定自己的效果。锚点 = 固定锚点。利萨如 = 编织闭合曲线。轨道 = 同心环。正弦波 = 水平轨道。烟雾 = 鼓点点燃的烟柱。墨色 = 踩着节拍写下的笔触。彩虹 = 每个底鼓升起一道彩虹,军鼓点亮一束棱镜光。水母 = 随底鼓游动的水母。涟漪 = 随节拍落进池塘的水滴，一圈圈涟漪扩散、交错。漩涡 = 每个底鼓卷入一条新旋臂的星系。万花筒 = 随节拍一圈圈画出的曼陀罗。流星 = 流星雨,每个底鼓一颗流星。脉冲 = 底鼓向外推出圆环,军鼓向内收拢。跳珠 = 从液体环里拔起的液滴，各有各的节奏，也各应各的音高。山水 = 宣纸上的水墨山水：每个底鼓拔起一座近山，军鼓立起一丛奇峰，旋律是天边的远山。',
         'Frequency bands quieter than this are ignored. Raise to filter background noise (room hum, faint mic pickup).':
             '低于此阈值的频段会被忽略。调高以过滤背景噪声(房间嗡嗡声、微弱的麦克风拾音)。',
         'How hard each frame pushes the fluid. Higher = more violent motion. The main "intensity" knob.':
@@ -7484,9 +9197,9 @@ const PANEL_SCHEMA = [
         items: [
             { type: 'select', label: 'Material',
               options: MATERIALS,
-              tip: 'How the dye is turned into a picture. DEFAULT = glowing pigment (uses Shading, Bloom and Sunrays). CHROME = liquid metal: density becomes a surface that mirrors a studio environment. OIL = oil slick: iridescent interference colors follow the film thickness. CHROME and OIL ignore Shading, Bloom and Sunrays. PAPER = ink on xuan paper: the more dye, the more ink; Brightness sets how heavy it is. All of them combine with any filter and composition.',
+              tip: 'How the dye is turned into a picture. DEFAULT = glowing pigment (uses Shading, Bloom and Sunrays). CHROME = liquid metal: density becomes a surface that mirrors a studio environment. OIL = oil slick: iridescent interference colors follow the film thickness. CHROME and OIL ignore Shading, Bloom and Sunrays. PAPER = ink on xuan paper: the more dye, the more ink; Brightness sets how heavy it is. All of them combine with any filter and composition. SHANSHUI is on paper anyway; CHROME and OIL make it night there: mountains of silver, or of an oil film, under the moon.',
               get: materialName,
-              set: v => { config.MATERIAL = v; applyMaterial(); } },
+              set: v => changeScene(() => { config.MATERIAL = v; applyMaterial(); }, 'LEFT') },
             { type: 'range', label: 'Relief', min: 0, max: 12, step: 0.1,
               tip: 'CHROME / OIL only. How strongly density differences tilt the surface. 0 = flat mirror, higher = deeper ripples and sharper highlights.',
               get: () => config.MATERIAL_RELIEF, set: v => config.MATERIAL_RELIEF = +v },
@@ -7500,15 +9213,21 @@ const PANEL_SCHEMA = [
         items: [
             { type: 'select', label: 'Composition',
               options: COMPOSITIONS,
-              tip: 'How the picture is laid out. PLAIN = as the mode draws it. MIRROR = seen through a kaleidoscope that turns slowly. PUSH = you fly into it: the whole picture keeps growing towards you, faster on every kick. Works with every mode, material and filter.',
+              tip: 'How the picture is laid out. PLAIN = as the mode draws it. MIRROR = seen through a kaleidoscope that turns slowly. PUSH = you fly into it: the whole picture keeps growing towards you, faster on every kick. Works with every mode, material and filter. In SHANSHUI, MIRROR is a lake in front of the mountains, and PUSH walks into them.',
               get: compositionName,
-              set: v => { config.COMPOSITION = v; applyComposition(); } },
+              set: v => changeScene(() => { config.COMPOSITION = v; applyComposition(); }, 'LEFT') },
             { type: 'range', label: 'Mirrors', min: 2, max: 12, step: 1,
               tip: 'MIRROR only. How many times the picture repeats round the middle, each time with its mirror image.',
               get: () => config.MIRRORS, set: v => config.MIRRORS = +v },
             { type: 'range', label: 'Composition speed', min: 0, max: 3, step: 0.05,
               tip: 'How fast the mirrors turn, or how fast the picture comes towards you. 0 = the mirrors stand still / nothing moves.',
               get: () => config.COMPOSITION_SPEED, set: v => config.COMPOSITION_SPEED = +v },
+            { type: 'toggle', label: 'Flowing changes',
+              tip: 'A new mode, filter, material or composition flows in over the old picture and washes it off, and has done so as a beat falls, on the first one of a bar if that is near enough. Off = it changes at once.',
+              get: () => config.WASH, set: v => { config.WASH = v; } },
+            { type: 'range', label: 'Build-up', min: 0, max: 1, step: 0.05,
+              tip: 'What the picture does ahead of a drop. While the kick is away and the music grows, it draws together towards the middle and darkens; as the drums come back it lets go all at once. Higher = drawn tighter, 0 = it does nothing until the drop.',
+              get: () => config.BUILD_UP, set: v => config.BUILD_UP = +v },
         ],
     },
     {
@@ -7533,12 +9252,12 @@ const PANEL_SCHEMA = [
               options: ['NONE', 'FROST', 'DREAM', 'GRAIN', 'VIGNETTE', 'HALFTONE', 'ASCII', 'DITHER', 'REEDED', 'RIPPLE', 'PEBBLED', 'DIAMOND', 'MOLTEN'],
               tip: 'Post-processing over the fluid. CSS layer: FROST/DREAM (blur), GRAIN (film grain), VIGNETTE (dark corners). Shader: HALFTONE (print dots sized by brightness), ASCII (character grid), DITHER (1-bit pixels), REEDED (fluted glass). SVG glass displacement: RIPPLE (water), PEBBLED (small cobbles), DIAMOND (lattice/patterned), MOLTEN (large organic).',
               get: () => filterState.name,
-              set: v => {
+              set: v => changeScene(() => {
                   filterState.name = v;
                   if (isGlassFilter(v)) loadGlassPreset(v);
                   applyFilter();
                   refreshPanel();
-              } },
+              }, 'LEFT') },
             { type: 'range', label: 'Filter intensity', min: 0, max: 100, step: 1,
               tip: 'Strength of the active filter. FROST/DREAM: blur radius. GRAIN: opacity. VIGNETTE: darkness. HALFTONE: dot size. ASCII: how much image color is kept (all of it from 50 up, 0 = two-tone). DITHER: how much image color is kept (0 = two-tone). REEDED: refraction. Other glass modes: pixel-displacement scale (the main "depth" knob). Has no effect when filter is NONE.',
               get: () => filterState.intensity, set: v => { filterState.intensity = +v; applyFilter(); } },
@@ -7571,9 +9290,9 @@ const PANEL_SCHEMA = [
         title: 'Audio → Fluid',
         items: [
             { type: 'select', label: 'Trajectory',
-              options: ['RANDOM', 'MIX', 'ANCHORS', 'LISSAJOUS', 'ORBIT', 'SINE_WAVE', 'SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE', 'BOUNCE'],
-              tip: 'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = drops falling into a pond on the beat, their rings spreading and crossing. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare. BOUNCE = drops that leap out of a ring of liquid, each at its own pace and for its own notes.',
-              get: () => currentTrajectory, set: v => currentTrajectory = v },
+              options: ['RANDOM', 'MIX', 'ANCHORS', 'LISSAJOUS', 'ORBIT', 'SINE_WAVE', 'SMOKE', 'INK', 'RAINBOW', 'AQUA', 'BLINK', 'VORTEX', 'KALEIDO', 'COMET', 'PULSE', 'BOUNCE', 'SHANSHUI'],
+              tip: 'Path that splats follow. RANDOM = a different effect every two bars, switched on the beat. MIX = two or three effects at once, one of them changing every four bars; with several sources, give each its own effect in Sources. ANCHORS = stationary anchors. LISSAJOUS = woven closed curves. ORBIT = concentric rings. SINE_WAVE = horizontal lanes. SMOKE = fog cannons fired by the drums. INK = brush strokes written on the beat. RAINBOW = a rainbow raised by every kick, a prism lit by the snare. AQUA = jellyfish that swim on the kick. BLINK = drops falling into a pond on the beat, their rings spreading and crossing. VORTEX = a galaxy that winds in a new arm on every kick. KALEIDO = a mandala drawn ring by ring on the beat. COMET = a meteor shower, a meteor on every kick. PULSE = rings out on the kick, in on the snare. BOUNCE = drops that leap out of a ring of liquid, each at its own pace and for its own notes. SHANSHUI = mountains in ink on paper: a near one rises on every kick, steep pillars on the snare, and the notes are the summits on the skyline.',
+              get: () => currentTrajectory, set: v => changeScene(() => { currentTrajectory = v; }, 'LEFT') },
             { type: 'toggle', label: 'Surround',
               tip: 'Lays the picture out the way the sound is: the main picture in the middle, full size, and a smaller one at each side of it, mirror images of each other (on an upright screen: at the top and the bottom). The middle of the mix stays in the middle; what is more on the left or the right is drawn at that side; what is wide is drawn at both. When the whole sound moves to one side the main picture moves with it, and with nothing in the middle (a player on each side) the two sides share the screen. Surround spread plays the middle on the sides too, so a mono source fills the stage. Each source can be placed by hand with its Pan, in Sources.',
               get: () => AUDIO.SURROUND, set: v => setSurround(v) },
@@ -8598,23 +10317,26 @@ window.addEventListener('DOMContentLoaded', () => {
     };
 
     document.querySelectorAll('.modes button').forEach(btn => {
-        btn.addEventListener('click', () => { setAutoplay(false); applyPreset(btn.dataset.mode); });
+        btn.addEventListener('click', () => { setAutoplay(false); changeScene(() => applyPreset(btn.dataset.mode), btn); });
     });
 
     // Autoplay: the scene changes by itself, on the beat (see AUTOPLAY)
     document.getElementById('autoplay-toggle').addEventListener('click', () => setAutoplay(!AUTOPLAY.on));
     document.getElementById('surround-toggle').addEventListener('click', () => { setSurround(!AUDIO.SURROUND); refreshPanel(); });
+    initScroll();
     setSurround(AUDIO.SURROUND);        // as saved
 
     // Filter tab bar — keeps tabs + panel select in sync via filterState
     document.querySelectorAll('.filters button').forEach(btn => {
         btn.addEventListener('click', () => {
             setAutoplay(false);
-            const name = btn.dataset.filter;
-            filterState.name = name;
-            if (isGlassFilter(name)) loadGlassPreset(name);
-            applyFilter();
-            refreshPanel();
+            changeScene(() => {
+                const name = btn.dataset.filter;
+                filterState.name = name;
+                if (isGlassFilter(name)) loadGlassPreset(name);
+                applyFilter();
+                refreshPanel();
+            }, btn);
         });
     });
     applyFilter();
@@ -8623,9 +10345,7 @@ window.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('.materials button').forEach(btn => {
         btn.addEventListener('click', () => {
             setAutoplay(false);
-            config.MATERIAL = btn.dataset.material;
-            applyMaterial();
-            refreshPanel();
+            changeScene(() => { config.MATERIAL = btn.dataset.material; applyMaterial(); refreshPanel(); }, btn);
         });
     });
     applyMaterial();
@@ -8634,9 +10354,7 @@ window.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('.compositions button').forEach(btn => {
         btn.addEventListener('click', () => {
             setAutoplay(false);
-            config.COMPOSITION = btn.dataset.composition;
-            applyComposition();
-            refreshPanel();
+            changeScene(() => { config.COMPOSITION = btn.dataset.composition; applyComposition(); refreshPanel(); }, btn);
         });
     });
     applyComposition();
@@ -8693,6 +10411,10 @@ window.addEventListener('DOMContentLoaded', () => {
 const __origApplyInputs = applyInputs;
 applyInputs = function () {
     if (window.__audio) window.__audio.tick();
+    buildTend();
+    if (window.__audio && window.__audio.ready) scrollHear(window.__audio);
+    scrollTend();
     autoplayTick();
+    washTend();
     __origApplyInputs();
 };

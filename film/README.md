@@ -202,7 +202,9 @@ over any analysed soundtrack, and the soundtrack generator knows where every dru
 - `npm run check` loads the app on its own in WebGL 2, in WebGL 1 and as a phone held upright,
   clicks through every mode and reports page errors, shaders that failed and modes that draw
   nothing — and whether Blink got its pond (the wave field it drips into) or fell back to rings.
-  It also draws one mode on paper, in the mirrors and pushed in. `node tools/appcheck.js webgl2`
+  It also draws one mode on paper, in the mirrors and pushed in, and Shanshui by day, with its lake
+  and by night: each of these has to flow in over the one before. The picture is drawn together
+  and let go as at a drop, and a short song is painted as a scroll and saved. `node tools/appcheck.js webgl2`
   (or `webgl1`, `phone`) runs one of the three, so they can run side by side.
 - `beatstrip.py`, `groove.js` and `drawcost.js` take `--app <dir>` to run another build of the app
   (an older checkout of `public/`) for a before / after pair.
