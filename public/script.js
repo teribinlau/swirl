@@ -4704,9 +4704,12 @@ function playParts (c, holder, name, R, gain = 1, onKick = false, own = null) {
                 return withSeed(seed, () => Object.assign({ name, jets: [], strokes: [], sweeps: [] }, RIGS[name].init()));
             });
         }
+        const silent = stage.idle.every(t => t > 2.5);
         for (let part = 0; part < 3; part++) {
             const heard = stage.rhythm[part];
-            if (stage.idle[part] > 2.5) continue;         // a part with nothing to play is left alone, once what it last drew has had time to end
+            // a part with nothing to play is left alone, once what it last drew has had time to end; but in a silence the main part goes
+            // on with what is there without any music (the mountains), or that would be gone from the screen
+            if (stage.idle[part] > 2.5 && !(silent && part === 0 && RIGS[name].stays)) continue;
             rigFollow(c, onKick ? retrigger(heard) : heard);
             c.S = holder.parts[part];
             c.gain *= gain;
@@ -5926,7 +5929,7 @@ function landscape () {
         land = {
             ranges: Array.from({ length: LAND.RANGES }, newRange), travel: 0, waves: [], notes: [], aspect: 1,
             play: { low: 0, mid: 0, high: 0, loud: 0, kick: 0, hat: 0 },
-            sun: { x: 0.7, show: 0, up: 0, upV: 0, left: 0 },
+            sun: { x: 0.71, way: 0, up: 0, upV: 0, left: 0 },
             geese: Array.from({ length: LAND.GEESE }, () => ({ tip: 0.3, v: 0, wait: -1, hit: 0 })), skein: { at: -0.2, high: 0.82, way: 1, size: 5, rest: 0 },
             drift: 0, ripple: 0, stirred: 0, stand: 1, clear: 0, bytes: landBytes(), texture: null, mist: null, mistToo: null, fed: false, on: false,
         };
@@ -6012,25 +6015,31 @@ function landTend () {
         }
     });
 
-    // Wild geese go by in the sky, one skein after another, and beat their wings on the hats, the leader first; without any,
-    // each beats them now and then of its own accord.
+    // Wild geese go by in the sky, one skein after another, in a straight line and at an even pace. The music only moves their wings:
+    // they beat them on the hats, the leader first, but not before the last beat is over, however fast the hats come; and without
+    // any, now and then of their own accord.
     const K = L.skein;
-    K.at += K.way * (0.026 + 0.012 * P.loud) * dt;
+    K.at += K.way * 0.034 * dt;
     K.rest += dt;
     if (K.at < -0.4 || K.at > 1.4) Object.assign(K, { way: Math.random() < 0.5 ? 1 : -1, high: 0.74 + 0.16 * Math.random(), size: 3 + Math.floor((LAND.GEESE - 2) * Math.random()) }), K.at = K.way > 0 ? -0.1 : 1.1;
-    const beats = P.hat > 0 ? P.hat : K.rest > 1.4 ? 0.5 : 0;
+    const beats = K.rest < 0.4 ? 0 : P.hat > 0 ? P.hat : K.rest > 1.4 ? 0.5 : 0;
     if (beats) K.rest = 0;
     L.geese.forEach((g, k) => {
-        if (beats && g.wait < 0) { g.wait = 0.035 * Math.ceil(k / 2); g.hit = beats; }
-        if (g.wait >= 0 && (g.wait -= dt) < 0) g.v -= 9 + 9 * g.hit;
+        if (beats) { g.wait = 0.035 * Math.ceil(k / 2); g.hit = beats; }
+        if (g.wait >= 0 && (g.wait -= dt) < 0) g.v = -9 - 9 * g.hit;
         ease(g, 'tip', 'v', 0.32, 11, dt);
     });
 
+    // The sun comes up on the drop, and stays; it sets, slowly, only when there has been no other for a long while. Nothing in the
+    // music moves it sideways: whether it can be seen or not, it goes across the sky at a pace of its own, four minutes from one
+    // side to the other.
     const sun = L.sun;
     sun.left -= dt;
-    ease(sun, 'up', 'upV', sun.left > 0 ? 1 : 0, sun.left > 0 ? 3.2 : 0.7, dt);
+    ease(sun, 'up', 'upV', sun.left > 0 ? 1 : 0, sun.left > 0 ? 2 : 0.5, dt);
+    sun.way = (sun.way + dt / 480) % 1;
+    sun.x = 0.5 + 0.21 * Math.cos(6.2832 * sun.way);
     // where the sun comes up the mist lifts for a while
-    const lifts = sun.left > 9;
+    const lifts = sun.left > 33;
     L.clear += ((lifts ? 1 : 0) - L.clear) * (1 - Math.exp(-dt / (lifts ? 0.3 : 3.5)));
     L.drift = (L.drift + 0.012 * dt) % 1;
     L.stirred = Math.max(P.kick, L.stirred * Math.exp(-dt / 0.5));
@@ -6317,7 +6326,7 @@ function drawLand (target) {
     const lake = config.COMPOSITION === 'MIRROR', high = y => lake ? (y - LAND.SHORE) / LAND.ABOVE : y;
     L.geese.forEach((g, k) => {
         const back = Math.ceil(k / 2), side = k % 2 ? 1 : -1;
-        landGeese.set([k < K.size ? K.at - K.way * (0.036 * back + 0.005 * side) / Math.max(0.6, aspect) * 1.6 : -9, high(K.high + 0.015 * back * side - 0.012 * back - 0.008 * g.tip), 0.0185 - 0.0010 * back, g.tip], k * 4);
+        landGeese.set([k < K.size ? K.at - K.way * (0.036 * back + 0.005 * side) / Math.max(0.6, aspect) * 1.6 : -9, high(K.high + 0.015 * back * side - 0.012 * back), 0.0185 - 0.0010 * back, g.tip], k * 4);
     });
     landPaint(target, {
         rows: L.texture, sheet, mist, thick: dyeGain() * (1 - 0.65 * L.clear), strong: config.BRIGHTNESS, night: landNight(), ink: landInk(), drift: [L.drift, 0.21 * L.drift],
@@ -6336,8 +6345,8 @@ function drawLand (target) {
 //
 // From that the land is laid out, from left to right as time goes by. The bass is the nearest range and the
 // treble the farthest; each mountain stands at the loudest moment of its stretch, as high as that was loud;
-// where a range of pitch falls silent there is mist. A red sun marks the drums coming back (or, in a song
-// where they never do, the loudest passage), and at every full minute wild geese go by, each time one more.
+// where a range of pitch falls silent there is mist. One red sun marks the drums coming back (see scrollSun),
+// and at every full minute wild geese go by, each time one more.
 // It is painted by the shader of the mode (see LANDSCAPE), some hundred columns at a time, and put together
 // on the page.
 //
@@ -6505,8 +6514,32 @@ async function scrollRead (file, begun) {
 
 // ---- how the land lies
 
+// The column of a piece at which its sun stands: where the drums come back, that is, where the bass is a good deal louder for some
+// seconds than it was just before. There is one sun in a picture. In a file it marks the greatest return there is, or, if they never
+// go, the loudest passage. While a piece is still being played nobody can know that, and a sun that has been painted has to stay: so there it
+// is the first clear return, one that was heard at the time (see Rhythm's drop), whatever comes after it. -1: none so far.
+function scrollSun (P) {
+    const m = SCROLL.RANGES.length, n = P.n, second = SCROLL.RATE, some = 4 * second, sums = new Float64Array(n + 1);
+    for (let k = 0; k < n; k++) sums[k + 1] = sums[k] + RHYTHM_AMP[P.loud[k * m]] + RHYTHM_AMP[P.loud[k * m + 1]];
+    const bass = (from, to) => (sums[to] - sums[from]) / (to - from), rise = k => bass(k, k + some) - bass(k - some, k);
+    // the loudest passage of the first `to` columns: its middle, and how loud it is
+    const loudest = to => {
+        const long = Math.max(1, Math.min(some, to >> 1));
+        let at = 0;
+        for (let k = second; k + long <= to; k += second) if (bass(k, k + long) > bass(at, at + long)) at = k;
+        return { at: at + (long >> 1), loud: bass(at, at + long) };
+    };
+    const first = P.whole ? undefined : P.drops.find(k => k >= 6 * second && k + some <= n && rise(k) > 0.4 * loudest(k + some).loud);
+    if (first !== undefined) return first;
+    if (!P.done || !n) return -1;
+    const top = loudest(n);
+    let at = top.at, most = 0.2 * top.loud;
+    for (let k = 6 * second; k + some <= n; k++) if (rise(k) > most) { most = rise(k); at = k; }
+    return at;
+}
+
 // What of a piece is where, if a column takes up `step`. Returns that and { long: how long the land is, tops: how loud each range
-// gets, ranges: [{ ground, hills }], suns }
+// gets, ranges: [{ ground, hills }], sun: where that is, or null }
 function scrollLay (P, step) {
     const m = SCROLL.RANGES.length, n = P.n;
     landForms();
@@ -6535,23 +6568,8 @@ function scrollLay (P, step) {
         }
         return { ground: soft(high, 0.10), hills };
     });
-    // The drums came back: where the bass is a good deal louder than just before, if that was heard at the time (see Rhythm's
-    // drop), and where it stays a great deal louder, if not.
-    const second = SCROLL.RATE, sums = new Float64Array(n + 1), often = Math.min(4 * second, n >> 1), found = [], suns = [];
-    for (let k = 0; k < n; k++) sums[k + 1] = sums[k] + heard[0][k] + heard[1][k];
-    const mean = (a, b) => (sums[Math.min(n, b)] - sums[Math.max(0, a)]) / Math.max(1, Math.min(n, b) - Math.max(0, a));
-    let full = 0, best = 0;
-    for (let k = 0; k + often <= n; k += second) { const loud = mean(k, k + often); if (loud > full) { full = loud; best = k + often / 2; } }
-    const rise = (k, over) => k < 6 * second || k > n - 2 * second ? 0 : (mean(k, k + over) - mean(k - over, k)) / (full || 1);
-    for (const k of P.drops) { const much = rise(k, 2 * second); if (much > 0.12) found.push({ k, much: 1 + much }); }
-    for (let k = 0; k < n; k++) {
-        const much = rise(k, 4 * second);
-        if (much > 0.4 && much >= rise(k - 1, 4 * second) && much > rise(k + 1, 4 * second)) found.push({ k, much });
-    }
-    // (the surest first, and none too near to another)
-    for (const { k } of found.sort((a, b) => b.much - a.much)) { const x = k * step + 0.10; if (suns.every(other => Math.abs(x - other) > 0.9)) suns.push(x); }
-    if (P.done && !suns.length && n > 20 * second) suns.push(best * step);
-    return { step, long: n * step, tops, ranges, suns };
+    const at = scrollSun(P);
+    return { step, long: n * step, tops, ranges, sun: at < 0 ? null : at * step + 0.10 };
 }
 
 // (all its ranges are up at once, so the near ones are lower than in the mode, or they would hide the others)
@@ -6606,19 +6624,10 @@ function scrollPaint (S, tile) {
         const back = Math.ceil(k / 2), side = k % 2 ? 1 : -1, shown = k < minute + 2 && geese < lay.long;
         landGeese.set([shown ? (geese - from - 0.034 * back - 0.005 * side) / long : -9, 0.90 + 0.015 * back * side - 0.010 * back, 0.0165 - 0.0008 * back, 0.22 + 0.5 * scrollChance(minute, k)], k * 4);
     }
-    // (the land has one sun: where a tile has two in it, each gets the part of it that is nearer)
-    const suns = lay.suns.filter(x => x > from - 0.1 && x < from + long + 0.1).sort((a, b) => a - b);
-    gl.enable(gl.SCISSOR_TEST);
-    for (let k = 0, left = 0; k < Math.max(1, suns.length); k++) {
-        const right = k + 1 < suns.length ? Math.round(((suns[k] + suns[k + 1]) / 2 - from) * high) : wide;
-        gl.scissor(left, 0, right - left, high);
-        landPaint(S.target, {
-            rows: S.rows, sheet: S.sheet, mist: S.sheet, thick: 0, strong: 1, night, ink: S.ink, drift: [0, 0], water: [0, 1, 0, 0],
-            sun: suns.length ? [(suns[k] - from) / long, 0.86, 0.052, 1] : [0, 0, 0.052, 0],
-        });
-        left = right;
-    }
-    gl.disable(gl.SCISSOR_TEST);
+    landPaint(S.target, {
+        rows: S.rows, sheet: S.sheet, mist: S.sheet, thick: 0, strong: 1, night, ink: S.ink, drift: [0, 0], water: [0, 1, 0, 0],
+        sun: lay.sun === null ? [0, 0, 0.052, 0] : [(lay.sun - from) / long, 0.86, 0.052, 1],
+    });
     // onto the page: without what is beyond its edges, and the right way up
     const w = tile.width, h = high, pixels = S.pixels && S.pixels.length === w * h * 4 ? S.pixels : S.pixels = new Uint8Array(w * h * 4), picture = new ImageData(w, h);
     gl.bindFramebuffer(gl.FRAMEBUFFER, S.target.fbo);
@@ -7756,9 +7765,10 @@ const RIGS = {
     // along all of them; a snare puts up a group of steep pillars farther back. The farthest summits are the
     // notes, low ones to the left and high ones to the right, so a melody runs along the skyline. What is
     // sustained lifts the ground: the bass in front, the treble far off. On the drop the highest mountain of
-    // all rises in the middle distance, and a red sun behind it. In the valleys lies mist: it gathers where the
-    // music is quiet, and every mountain that rises pushes it aside.
+    // all rises in the middle distance, and across from it a red sun, if that is not up already. In the valleys
+    // lies mist: it gathers where the music is quiet, and every mountain that rises pushes it aside.
     SHANSHUI: {
+        stays: true,
         init: () => ({ own: 1, n: 0, side: 1, at: 0.5, kick: null, wave: null, notes: [], drop: 0 }),
         frame (c) {
             const { R, S, F, r } = c, L = landscape(), P = L.play, near = [1, 2, 0, 3];
@@ -7804,10 +7814,11 @@ const RIGS = {
                 landRaise(near[S.n % 4], 0.05 + 0.9 * x, 0.36, 0.3 + 0.7 * own, { quick: 0.5, soft: 0.9, stand: 3, sink: 2 });
             }
             if (R.drop) {
-                const x = S.drop++ % 2 ? 0.63 : 0.37;
+                // (on the side where the sun is not: that keeps to its own way, so it is the mountain that makes room)
+                const out = S.drop++ % 2 ? 0.21 : 0.37, x = L.sun.x > 0.5 ? out : 1 - out;
                 landRaise(3, x, 0.52, 1.45, { quick: 1.1, soft: 0.32, stand: 7, sink: 3 });
                 landWave(3, x, 1.3);
-                L.sun.x = 1 - x + (x < 0.5 ? 0.08 : -0.08); L.sun.left = 16;
+                L.sun.left = 40;
                 for (let k = 0; k < 6; k++) stir(1 + k, k % 2 ? 0.25 : 0.75, 0.9 * c.punch);
             }
 

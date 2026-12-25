@@ -23,8 +23,8 @@ music and the fluid responds in colour, intensity and rhythm.
   pace and for its own notes) · Shanshui (mountains in washes of ink on paper,
   clear in front and out of focus far off: a near one rises on the kick, pillars
   on the snare, the notes are the far summits, and a red sun comes up on the
-  drop; the mist between them is the fluid) · Mix (two or three of them at once,
-  each in its own colours)
+  drop and goes its own slow way across the sky; the mist between them is the
+  fluid) · Mix (two or three of them at once, each in its own colours)
 - **17 trajectories**: Random (a different effect every two bars, switched on
   the beat) · Mix · Anchors · Lissajous · Orbit · Sine wave · Smoke · Ink ·
   Rainbow · Aqua · Blink · Vortex · Kaleido · Comet · Pulse · Bounce · Shanshui
@@ -90,8 +90,8 @@ music and the fluid responds in colour, intensity and rhythm.
   material and filter. In Shanshui, Mirror is a lake and Push in walks into the
   mountains
 - **Handscroll** (the switch above Surround) — a whole song as one long
-  landscape: the bass is the near mountains, the treble the far ones, a red sun
-  stands where the drums come back, and wild geese go by at every full minute.
+  landscape: the bass is the near mountains, the treble the far ones, one red
+  sun stands where the drums come back, and wild geese go by at every full minute.
   While there is sound the last pieces are kept, up to 15 minutes each, and only
   until the page is closed; an audio file can also be painted at once, without
   playing it. *Save picture* gives a JPEG 1200 pixels high (a phone offers it to

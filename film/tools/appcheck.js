@@ -2,8 +2,10 @@
 // a phone in portrait, clicks through every mode with the browser's fake microphone playing, then
 // draws one mode on paper, in the mirrors, in both and pushed in (the paper has to be a light picture,
 // with dark text over it) and the mountains with their lake, on foot and by night: each scene has to
-// flow in over the one before and leave nothing of it. Then the picture draws together, as before a
-// drop, and is let go; a short song made up here is painted as a scroll and saved. It runs the Random
+// flow in over the one before and leave nothing of it; and in the sky over the mountains the sun and the
+// wild geese have to keep to their way, however often the drums come back. Then the picture draws together,
+// as before a drop, and is let go; a short song made up here is painted as a scroll, with one sun in it
+// although its drums come back twice, and saved. It runs the Random
 // trajectory and autoplay for a few seconds each, then instruments: a fake MIDI drum
 // kit played into Mix with an effect of its own, and the second input of the fake (stereo) microphone
 // as a source; then Surround, with the microphone panned hard to one side and to the other: it must
@@ -21,17 +23,19 @@ const CONFIGS = [
     { name: 'webgl1', context: { viewport: { width: 1280, height: 720 } }, webgl1: true },
     { name: 'phone', context: { ...devices['Pixel 5'] } },
 ];
-// Twenty seconds of music as a wav file: kicks from the beginning, none from 7 s on, and again from 13 s; over them a chord and hats.
+// Thirty seconds of music as a wav file: a chord and hats, and under them kicks, which go twice and come back twice, from 13 s to 19 s and,
+// louder, from 25 s on.
 function song () {
-    const rate = 22050, seconds = 20, wav = Buffer.alloc(44 + 2 * rate * seconds);
+    const rate = 22050, seconds = 30, wav = Buffer.alloc(44 + 2 * rate * seconds);
     wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
     wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(2 * rate, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
     let noise = 1;
     for (let i = 0; i < rate * seconds; i++) {
         const t = i / rate, beat = t % 0.5, half = (t + 0.25) % 0.5, chord = [220, 277.2, 329.6, 880].reduce((sum, f) => sum + Math.sin(6.2832 * f * t), 0);
         noise = (noise * 16807) % 2147483647;
-        const kick = t < 7 || t >= 13 ? Math.exp(-beat / 0.12) * Math.sin(6.2832 * (50 * beat + 4 * (1 - Math.exp(-beat / 0.03)))) : 0;
-        wav.writeInt16LE(Math.round(32000 * Math.max(-1, Math.min(1, 0.6 * kick + 0.04 * chord + 0.06 * Math.exp(-half / 0.03) * (noise / 1073741823 - 1)))), 44 + 2 * i);
+        const strong = t < 7 || (t >= 13 && t < 19) ? 0.45 : t >= 25 ? 0.65 : 0;
+        const kick = strong * Math.exp(-beat / 0.12) * Math.sin(6.2832 * (50 * beat + 4 * (1 - Math.exp(-beat / 0.03))));
+        wav.writeInt16LE(Math.round(32000 * Math.max(-1, Math.min(1, kick + 0.04 * chord + 0.06 * Math.exp(-half / 0.03) * (noise / 1073741823 - 1)))), 44 + 2 * i);
     }
     return wav;
 }
@@ -130,6 +134,41 @@ function song () {
             looks.push(`${mode} ${material}+${composition} ${light.toFixed(3)}${ok ? '' : ' (WRONG)'}${flowed ? '' : ' (DID NOT FLOW IN)'}`);
         }
         row.push('looks: ' + looks.join(', '));
+        // The sky over the mountains: the drums come back on every fourth frame and a hat falls on each, and still the sun and the geese
+        // must not leap from one frame to the next, nor the wings be thrown about. After that nothing at all is heard for a while, with
+        // Surround on, and the mountains have to stay. (Looked at is what the shader is given, not the picture.)
+        if (land) {
+            await pick('mode', 'SHANSHUI'); await flows();
+            const sky = await page.evaluate(async () => {
+                const rig = RIGS.SHANSHUI, { frame } = rig, paint = landPaint, seen = [], until = (done, most) => new Promise(res => { const t0 = performance.now(); (function look () { if (done() || performance.now() - t0 > most) res(); else requestAnimationFrame(look); })(); });
+                setSurround(true);
+                rig.frame = function (c) { const { R } = c; c.R = Object.assign(Object.create(R), { drop: seen.length % 4 === 0 }); frame.call(this, c); c.R = R; land.play.hat = 1; };
+                landPaint = (target, v) => { seen.push({ sun: v.sun[0], geese: Array.from({ length: LAND.GEESE }, (_, k) => landGeese.slice(4 * k, 4 * k + 4)) }); return paint(target, v); };
+                await until(() => seen.length >= 30, 20000);
+                rig.frame = frame; landPaint = paint;
+                const most = { sun: 0, geese: 0, wings: 0 };
+                seen.forEach((now, i) => {
+                    if (!i) return;
+                    const was = seen[i - 1];
+                    most.sun = Math.max(most.sun, Math.abs(now.sun - was.sun));
+                    now.geese.forEach(([x, y, , tip], k) => {
+                        const [x0, y0] = was.geese[k];
+                        if (x < -1 || x0 < -1 || Math.abs(x - x0) > 0.9) return;       // (not in this skein, or the next one sets out)
+                        most.geese = Math.max(most.geese, Math.abs(x - x0), Math.abs(y - y0) * 20); most.wings = Math.max(most.wings, Math.abs(tip));
+                    });
+                });
+                const mic = __audio.sources.find(s => s.kind === 'mic');
+                __audio.setSourceMuted(mic.id, true);
+                await until(() => mainStage && mainStage.idle.every(t => t > 3), 20000);
+                const stays = mainStage.idle.every(t => t > 3) && landShows();
+                __audio.setSourceMuted(mic.id, false); setSurround(false);
+                return { frames: seen.length, ...most, stays };
+            });
+            const steady = sky.frames >= 12 && sky.sun < 0.01 && sky.geese < 0.03 && sky.wings < 0.6;
+            row.push(`sky: in ${sky.frames} frames the sun moved by ${sky.sun.toFixed(4)} at most, the geese by ${sky.geese.toFixed(4)}, their wings to ${sky.wings.toFixed(2)}${steady ? '' : ' (WRONG)'}; in silence the mountains ${sky.stays ? 'stay' : 'ARE GONE'}`);
+            if (!steady || !sky.stays) failed = true;
+            await pick('mode', 'AQUA'); await flows();
+        }
         // and at once, where flowing changes are switched off
         await page.evaluate(() => { config.WASH = false; });
         await pick('material', 'PAPER');
@@ -154,19 +193,28 @@ function song () {
         row.push(`flowing changes off: ${atOnce ? 'at once' : 'NOT AT ONCE'}`, `build-up: the edge goes from ${open.toFixed(2)} to ${drawn.toFixed(2)} and back to ${freed.toFixed(2)}${gathered ? '' : ' (WRONG)'}`);
         if (!atOnce || !gathered) failed = true;
         await pick('material', 'DEFAULT');
-        // the scroll: a song read from a file, with a sun where its drums come back, and saved as a picture
+        // the scroll: a song read from a file, with one sun, where its drums come back the most, and saved as a picture
         if (land) {
             await page.click('#scroll-toggle');
             await page.setInputFiles('#scroll-input', { name: 'song.wav', mimeType: 'audio/wav', buffer: song() });
             await page.waitForFunction(() => { const S = scroll.view, P = S && S.piece; return P && P.whole && P.done && S.tiles && S.tiles.length && S.tiles.every(t => t.fresh); }, null, { timeout: 40000 }).catch(() => {});
-            // (a sun stands a little to the right of the moment it is for)
-            const piece = await page.evaluate(() => { const S = scroll.view, P = S && S.piece; return P && S.lay ? { whole: !!P.whole, seconds: P.seconds, suns: S.lay.suns.map(x => (x - 0.10) / S.lay.step / SCROLL.RATE) } : null; });
+            // (the sun stands a little to the right of the moment it is for)
+            const piece = await page.evaluate(() => { const S = scroll.view, P = S && S.piece; return P && S.lay ? { whole: !!P.whole, seconds: P.seconds, sun: S.lay.sun === null ? NaN : (S.lay.sun - 0.10) / S.lay.step / SCROLL.RATE } : null; });
             const [download] = await Promise.all([page.waitForEvent('download', { timeout: 20000 }).catch(() => null), page.click('#scroll-save')]);
             const jpeg = download && fs.readFileSync(await download.path());
             if (keep && jpeg) fs.writeFileSync(path.join(FILM, 'out/stills', `check_${cfg.name}_scroll.jpg`), jpeg);
             await page.click('#scroll-close');
-            const good = piece && piece.whole && Math.abs(piece.seconds - 20) < 0.5 && piece.suns.length === 1 && Math.abs(piece.suns[0] - 13) < 0.6 && jpeg && jpeg.readUInt16BE(0) === 0xFFD8 && jpeg.length > 40000;
-            row.push(`scroll: ${piece ? `${piece.seconds.toFixed(1)} s, sun at ${piece.suns.map(x => x.toFixed(1)).join(', ') || '-'} s` : 'none'}, saved ${jpeg ? Math.round(jpeg.length / 1024) + ' KB' : 'nothing'}${good ? '' : ' (WRONG)'}`);
+            // how many red discs there are in the sky of the picture itself (the seal at its end is further down)
+            const suns = jpeg ? await page.evaluate(async url => {
+                const picture = new Image(); picture.src = url; await picture.decode();
+                const high = 60, wide = Math.round(high * picture.width / picture.height), pen = Object.assign(document.createElement('canvas'), { width: wide, height: high }).getContext('2d');
+                pen.drawImage(picture, 0, 0, wide, high);
+                const { data } = pen.getImageData(0, Math.round(0.13 * high), wide, 1), red = x => x >= 0 && data[4 * x] - data[4 * x + 1] > 60;
+                let n = 0; for (let x = 0; x < wide; x++) if (red(x) && !red(x - 1)) n++;
+                return n;
+            }, 'data:image/jpeg;base64,' + jpeg.toString('base64')) : 0;
+            const good = piece && piece.whole && Math.abs(piece.seconds - 30) < 0.5 && Math.abs(piece.sun - 25) < 0.6 && suns === 1 && jpeg && jpeg.readUInt16BE(0) === 0xFFD8 && jpeg.length > 40000;
+            row.push(`scroll: ${piece ? `${piece.seconds.toFixed(1)} s, sun at ${piece.sun.toFixed(1)} s` : 'none'}, saved ${jpeg ? `${Math.round(jpeg.length / 1024)} KB with ${suns} sun${suns === 1 ? '' : 's'}` : 'nothing'}${good ? '' : ' (WRONG)'}`);
             if (!good) failed = true;
         }
         // the Random trajectory, then autoplay, a few seconds each
