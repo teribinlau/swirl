@@ -5828,17 +5828,21 @@ function liquidTend (dt) {
 }
 
 // ============================================================
-// LANDSCAPE — ink mountains on paper (RIGS.SHANSHUI), raised by the music.
+// LANDSCAPE — mountains made of gradients (RIGS.SHANSHUI), raised by the music.
 //
-// Nine ranges stand one behind the other, the nearest dark and the farthest next to nothing, each
-// with its foot in the mist. A mountain is drawn up out of its range the way a liquid is: a smooth
-// swell that shoots up, swings past its height and settles, and as it comes to rest its outline turns
-// to rock. It stands for a few bars and sinks back. All of them are springs, and what raises one
-// sends a wave along the ranges that heaves the others as it runs past.
+// Nine ranges stand one behind the other, each with its foot in the mist. There is no line on a mountain
+// and no fold in it, only a smooth outline and under it ink, dense at the summit and thinning out on the
+// way down until there is nothing left of it. Near and far are told apart as a lens does it: the nearest
+// range is dark and clear, and the farther off one stands, the paler it is and the more out of focus.
+//
+// A mountain is drawn up out of its range the way a liquid is: a smooth swell that shoots up, swings past
+// its height and settles, and as it comes to rest it takes its own shape. It stands for a few bars and
+// sinks back. All of them are springs, and what raises one sends a wave along the ranges that heaves the
+// others as it runs past.
 //
 // The mist is the fluid: the rig lets it rise in the valleys, and what moves the mountains stirs it.
 //
-// The heights are worked out here once a frame, a row of a small texture for each range (landRows).
+// The heights are worked out here once a frame, two rows of a small texture for each range (landRows).
 // The picture is then one pass over the screen (landSource): a pixel shows the nearest range that
 // reaches up to it, so it is painted once however many there are.
 //
@@ -5852,13 +5856,17 @@ const LAND = {
     ABOVE: 0.72,            // and how much the land is drawn together above it
     HILLS: 9,               // mountains in a range, at most
     OUTLINE: 128,           // places from one end of a mountain's outline to the other
-    BRUSH: 512,             // size of the texture its brushwork is taken from
+    SILK: 0.017,            // how far every outline is smoothed,
+    MASS: 0.21,             // and how far the one is that its gradient goes by (see landPack)
+    CLOUDS: 512,            // size of the texture with the clouds in it
     GEESE: 7,               // wild geese in a skein, at most
+    WAVES: 16,              // waves on their way, at most: one that is cut off while it can still be seen makes the outlines jump
 };
 // Where a range stands. t: how far off it is, 0 the nearest, 1 the farthest (below 0: one we are just walking past).
 const landFoot = t => -0.06 + 1.1 * (1 - 1 / (1 + 1.5 * t)) - (t < 0 ? 43 * t * t : 0);      // how high up the picture its foot is
 const landTall = t => 0.46 - 0.29 * t;                          // how high a mountain of height 1 is
 const landZoom = t => 1.35 - 0.35 * t;                          // how much larger everything is than in the farthest
+const landBlur = t => 0.001 + (t < 0 ? -0.25 * t : 0.049 * Math.pow(t, 1.2));     // how far out of focus it is: its edge is spread this far to either side
 
 // The lie of the land where no mountain stands: low ridges, the same again after 1024 places.
 let landLow = null;
@@ -5899,13 +5907,13 @@ function makeLandForms () {
             const out = some(0.16, 0.56);
             tops.push({ at: at + (k % 2 ? -out : out), high: 0.94 - 1.05 * out + some(-0.05, 0.10), wide: some(0.07, 0.17) });
         }
-        return outline(tops, 1.75, 0.42);
+        return outline(tops, 1.75, 0.10);
     });
     landPillars = Array.from({ length: 10 }, () => {
         const m = 4 + Math.floor(3 * Math.random()), first = Math.floor(m * Math.random());
         return outline(Array.from({ length: m }, (_, k) => ({
             at: -0.60 + 1.20 * (k + some(0, 0.6)) / (m - 0.4), high: k === first ? 1 : some(0.55, 0.92), wide: some(0.08, 0.15),
-        })), 2.8, 0.55);
+        })), 2.8, 0.14);
     });
 }
 function landLowAt (x) { x = (x - Math.floor(x)) * 1024; const i = Math.floor(x); return landLow[i] + (landLow[i + 1] - landLow[i]) * (x - i); }
@@ -5920,7 +5928,7 @@ function landscape () {
             play: { low: 0, mid: 0, high: 0, loud: 0, kick: 0, hat: 0 },
             sun: { x: 0.7, show: 0, up: 0, upV: 0, left: 0 },
             geese: Array.from({ length: LAND.GEESE }, () => ({ tip: 0.3, v: 0, wait: -1, hit: 0 })), skein: { at: -0.2, high: 0.82, way: 1, size: 5, rest: 0 },
-            drift: 0, ripple: 0, stirred: 0, stand: 1, clear: 0, bytes: new Uint8Array(LAND.COLUMNS * LAND.RANGES * 4), texture: null, mist: null, mistToo: null, fed: false, on: false,
+            drift: 0, ripple: 0, stirred: 0, stand: 1, clear: 0, bytes: landBytes(), texture: null, mist: null, mistToo: null, fed: false, on: false,
         };
     }
     land.fed = true;
@@ -5954,7 +5962,7 @@ function landWave (i, x, strong) {
     if (v) x = v.x0 + v.w * (v.fx ? 1 - x : x);
     const w = { i, x, strong, age: 0 };
     land.waves.push(w);
-    if (land.waves.length > 6) land.waves.shift();
+    if (land.waves.length > LAND.WAVES) land.waves.shift();
     return w;
 }
 
@@ -5981,7 +5989,7 @@ function landTend () {
     L.stand = 1 - (held > 0 ? 0.62 : 0.30) * held;
 
     for (const w of L.waves) { w.from = w.age * 0.95; w.age += dt; w.to = w.age * 0.95; }
-    L.waves = L.waves.filter(w => w.age < 1.1);
+    L.waves = L.waves.filter(w => w.age < 2);
 
     L.ranges.forEach((range, i) => {
         const t = (i - L.travel) / n, zoom = landZoom(t);
@@ -6031,17 +6039,37 @@ function landTend () {
 }
 
 // The heights as the picture takes them, a row for each range: r + g / 255 the height, 1 standing for LAND.TALLEST;
-// b how steeply it rises to the right; a how wet the ink is, 1 when it has just been put there.
-const landSum = new Float32Array(LAND.COLUMNS), landWet = new Float32Array(LAND.COLUMNS);
-// Row i from the heights in `sum` and what is wet; slant: what a step of 1 from one place to the next is as a slope.
-function landPack (bytes, i, sum, wet, slant) {
-    const N = LAND.COLUMNS, reach = 9;          // (how steep it is over a stretch of it: the brush follows the flank, not every notch)
-    for (let k = 0, at = i * N * 4; k < N; k++, at += 4) {
-        const x = 255 * Math.min(0.999, sum[k] / LAND.TALLEST), a = Math.max(0, k - reach), b = Math.min(N - 1, k + reach), slope = (sum[b] - sum[a]) / (b - a) * slant;
-        bytes[at] = Math.floor(x); bytes[at + 1] = Math.round((x % 1) * 255);
-        bytes[at + 2] = Math.round(127.5 + 127.5 * slope / (1 + Math.abs(slope)));
-        bytes[at + 3] = Math.round(255 * Math.min(1, wet[k]));
+// b how steeply it rises to the right; a how wet the ink is, 1 when it has just been put there. And LAND.RANGES rows
+// further on, once more for each: r + g / 255 its mass, the height with all but the great forms smoothed away.
+const landBytes = () => new Uint8Array(2 * LAND.RANGES * LAND.COLUMNS * 4);
+// (what they are worked out in; long enough for the scroll, which looks beyond both ends: see scrollRows)
+const landSum = new Float32Array(3 * LAND.COLUMNS), landWet = new Float32Array(3 * LAND.COLUMNS);
+const landUpTo = new Float64Array(3 * LAND.COLUMNS + 1);
+// The first n of v out of focus, each spread over about r places to either side. Beyond its ends it goes on as it is there.
+function landSoften (v, n, r) {
+    const w = r + 0.5, sum = landUpTo;
+    for (let pass = 0; pass < 3; pass++) {
+        const first = v[0], last = v[n - 1];
+        for (let k = 0; k < n; k++) sum[k + 1] = sum[k] + v[k];
+        const upTo = x => { if (x <= 0) return x * first; if (x >= n) return sum[n] + (x - n) * last; const k = Math.floor(x); return sum[k] + (sum[k + 1] - sum[k]) * (x - k); };
+        for (let k = 0; k < n; k++) v[k] = (upTo(k + 0.5 + w) - upTo(k + 0.5 - w)) / (2 * w);
     }
+}
+// The rows of range i, which is t far off and `tall` for a height of 1, from the first n heights in landSum and what is wet in landWet: the
+// LAND.COLUMNS from the one at `from` on. each: how many of them it takes to go as far as the picture is high.
+function landPack (bytes, i, t, tall, each, n = LAND.COLUMNS, from = 0) {
+    const N = LAND.COLUMNS, row = i * N * 4, sum = landSum, wet = landWet;
+    const put = (at, h) => { const x = 255 * Math.min(0.999, h / LAND.TALLEST); bytes[at] = Math.floor(x); bytes[at + 1] = Math.round((x % 1) * 255); };
+    landSoften(sum, n, (LAND.SILK + 1.4 * landBlur(t)) * each);
+    landSoften(wet, n, 0.1 * each);
+    for (let k = 0, at = row; k < N; k++, at += 4) {
+        const j = k + from, slope = (sum[Math.min(n - 1, j + 1)] - sum[Math.max(0, j - 1)]) / 2 * tall * each;
+        put(at, sum[j]);
+        bytes[at + 2] = Math.round(127.5 + 127.5 * slope / (1 + Math.abs(slope)));
+        bytes[at + 3] = Math.round(255 * Math.min(1, wet[j]));
+    }
+    landSoften(sum, n, LAND.MASS * each);
+    for (let k = 0, at = row + LAND.RANGES * N * 4; k < N; k++, at += 4) put(at, sum[k + from]);
 }
 function landRows (L) {
     const N = LAND.COLUMNS, sum = landSum, wet = landWet, last = LAND.OUTLINE;
@@ -6057,56 +6085,48 @@ function landRows (L) {
             // however hard it leaps, its summit stays in the picture: the last bit of the way gets harder and harder
             let y = m.y * L.stand;
             if (y > knee) y = knee + (room - knee) * (1 - Math.exp((knee - y) / (room - knee)));
-            // a swell at first, rock when it has come to rest; and the higher it is drawn, the slimmer
-            const rock = 1 - Math.exp(-m.age / 0.32), stretch = m.high > 0 ? m.y / m.high : 0, fresh = Math.exp(-m.age / 0.7);
+            // a swell at first, its own shape when it has come to rest; and the higher it is drawn, the slimmer
+            const formed = 1 - Math.exp(-m.age / 0.32), stretch = m.high > 0 ? m.y / m.high : 0, fresh = Math.exp(-m.age / 0.7);
             const wide = m.wide / L.aspect * zoom * (1.16 - 0.16 * Math.min(2, stretch)), at = 0.5 + (m.x - range.shift - 0.5) * zoom;
             const from = Math.max(0, Math.ceil((at - wide) * N - 0.5)), to = Math.min(N - 1, Math.floor((at + wide) * N - 0.5));
             for (let k = from; k <= to; k++) {
                 const u = ((k + 0.5) / N - at) / wide, x = (m.back ? 1 - u : 1 + u) * 0.5 * last, j = Math.floor(x), f = x - j;
-                const swell = (1 - u * u) * (1 - u * u), h = y * (swell + (m.form[j] + (m.form[j + 1] - m.form[j]) * f - swell) * rock), h4 = h * h * h * h;
+                const swell = (1 - u * u) * (1 - u * u), h = y * (swell + (m.form[j] + (m.form[j + 1] - m.form[j]) * f - swell) * formed), h4 = h * h * h * h;
                 sum[k] += h4; wet[k] += h4 * fresh;
             }
         }
         // the soft greater of them all, with the waves running over it
         for (let k = 0; k < N; k++) { wet[k] /= sum[k] + 1e-9; sum[k] = Math.sqrt(Math.sqrt(sum[k])); }
         for (const w of L.waves) {
-            const a = 0.16 * w.strong * Math.exp(-w.age / 0.45) * Math.exp(-0.5 * Math.pow((i - w.i) / 2, 2));
+            const a = 0.16 * w.strong * (1 - Math.exp(-Math.pow(w.age / 0.05, 2))) * Math.exp(-w.age / 0.45) * Math.exp(-0.5 * Math.pow((i - w.i) / 2, 2));
             if (a < 0.003) continue;
             for (let k = 0; k < N; k++) { const d = (Math.abs((k + 0.5) / N - w.x) * L.aspect - w.to) / 0.075; if (d > -3 && d < 3) sum[k] += a * Math.exp(-d * d); }
         }
-        landPack(L.bytes, i, sum, wet, landTall(t) * N / L.aspect);
+        landPack(L.bytes, i, t, landTall(t), N / L.aspect);
     });
     return L.bytes;
 }
 
 // ---- how it is painted
 
-// What the brush leaves, once for all in a texture that repeats. r: clouds, for washes; g: streaks that run down (the second
-// coordinate), for the strokes that model the rock; b: clefts, for its ridges; a: grain.
-const landBrushSource = `
+// Clouds, once for all in a texture that repeats. r: for the mist and the lake; g, b: only the largest of others, for the ink.
+const landCloudsSource = `
     precision highp float;
     varying vec2 vUv;
 
     float hash (vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-    float noise (vec2 p, vec2 n) {
+    float noise (vec2 p, float n) {
         vec2 i = floor(p), f = fract(p);
         f = f * f * (3.0 - 2.0 * f);
         vec4 c = vec4(mod(i, n), mod(i + 1.0, n));
         return mix(mix(hash(c.xy), hash(c.zy), f.x), mix(hash(c.xw), hash(c.zw), f.x), f.y);
     }
-    float cloud (vec2 uv, vec2 n) {
-        float sum = 0.0, a = 0.5;
-        for (int i = 0; i < 6; i++) { sum += a * noise(uv * n, n); n *= 2.0; uv += 0.0; a *= 0.5; }
-        return sum;
-    }
-    float ridge (float v) { return 1.0 - abs(2.0 * v - 1.0); }
 
     void main () {
-        float warp = cloud(vUv, vec2(6.0, 5.0));
-        vec2 s = vUv + vec2(0.045 * (warp - 0.5), 0.0);
-        float streaks = 0.5 * ridge(noise(s * vec2(56.0, 7.0), vec2(56.0, 7.0))) + 0.3 * ridge(noise(s * vec2(112.0, 13.0), vec2(112.0, 13.0))) + 0.2 * ridge(noise(s * vec2(224.0, 23.0), vec2(224.0, 23.0)));
-        float clefts = 0.55 * ridge(noise(s * vec2(12.0, 5.0), vec2(12.0, 5.0))) + 0.3 * ridge(noise(s * vec2(25.0, 11.0), vec2(25.0, 11.0))) + 0.15 * ridge(noise(s * vec2(50.0, 23.0), vec2(50.0, 23.0)));
-        gl_FragColor = vec4(cloud(vUv, vec2(4.0)), streaks, clefts, 0.6 * noise(vUv * 256.0, vec2(256.0)) + 0.4 * noise(vUv * 128.0, vec2(128.0)));
+        float sum = 0.0, a = 0.5, n = 4.0;
+        for (int i = 0; i < 6; i++) { sum += a * noise(vUv * n, n); n *= 2.0; a *= 0.5; }
+        vec2 q = vUv + 0.37;
+        gl_FragColor = vec4(sum, 0.67 * noise(q * 4.0, 4.0) + 0.33 * noise(q * 9.0, 9.0), 0.67 * noise(q * 3.0, 3.0) + 0.33 * noise(q * 7.0, 7.0), 1.0);
     }
 `;
 
@@ -6116,11 +6136,11 @@ const landSource = `
 
     varying vec2 vUv;
     uniform sampler2D uRanges;                  // see landRows
-    uniform sampler2D uBrush;                   // see landBrushSource
+    uniform sampler2D uClouds;                  // see landCloudsSource
     uniform sampler2D uSheet;                   // the paper (see sheetShaderSource)
     uniform sampler2D uMist;                    // the fluid, seen from afar (see landMist)
-    uniform vec4 range[${LAND.RANGES}];         // from the nearest to the farthest: where its foot is, how high a mountain of height 1 is, how far off it is, its row
-    uniform vec4 place[${LAND.RANGES}];         // where in the brushwork it begins, how much larger its strokes are; how much of it shows
+    uniform vec4 range[${LAND.RANGES}];         // from the nearest to the farthest: where its foot is, how high a mountain of height 1 is, how far off it is, how far out of focus
+    uniform vec4 place[${LAND.RANGES}];         // where in the clouds it begins, how much larger they are; how much of it shows
     uniform vec4 frame;                         // width of the picture, one pixel, how strong the ink is, how thick the mist
     uniform vec4 sun;                           // its place, its radius, how much of it shows
     uniform vec4 goose[${LAND.GEESE}];          // its place, half its span, how high the tips of its wings are
@@ -6134,84 +6154,71 @@ const landSource = `
     const vec3 SHEET = ${SHEET};
     const vec3 CINNABAR = vec3(0.24, 1.42, 1.75);
 
-    vec3 mountain (vec2 at, float down, float high, float up, float t, float wet, vec4 place, float mist) {
-        // how steeply its face runs down to one side; the ridge between two faces wanders on its way down from the summit
-        vec2 q = vec2(at.x * frame.x, down) / place.y + place.xw;
-        float sway = 0.014 * place.y * (sin(6.0 * down + 5.0 * q.x) + 0.5 * sin(15.0 * down - 8.0 * q.x)) * smoothstep(0.0, 0.12, down);
-        float v = texture2D(uRanges, vec2(at.x + sway / frame.x, at.y)).b * 2.0 - 1.0, steep = v / (1.004 - abs(v));
-        // on the mountain itself: along the range, and down from the crest; whatever is painted runs down either flank, fanning out from the summits
-        float fall = steep / (1.0 + 0.8 * abs(steep)), lit = steep / (0.7 + abs(steep));        // the light comes from the left: lit is 1 on a face towards it
-        vec2 s = q + vec2(0.75 * fall * down / (1.0 + 1.2 * down) / place.y, 0.0);
-        vec4 broad = texture2D(uBrush, s * vec2(1.1, 0.75)), fine = texture2D(uBrush, s * vec2(2.1, 3.4) + 0.31);
-        float tall = high + 0.05;
-        // folds: ridge behind ridge down the slope, each dark along its own crest and thinning out below it
-        float fold = down / (0.05 + 0.24 * tall) + 1.5 * (broad.b - 0.5) * smoothstep(0.0, 0.05, down), n = floor(max(fold, 0.0)), k = fract(max(fold, 0.0));
-        float folds = exp(-2.4 * k) * smoothstep(0.0, 0.05, k) * exp(-0.55 * n) * step(0.5, n);
-        // a wash that thins out down the slope, deeper on the side away from the light
-        float wash = exp(-down / (0.38 * tall)) * (0.34 + 0.66 * broad.r) * (0.96 - 0.54 * lit);
-        // dry strokes that model the rock; the lower the hill and the farther off, the fewer
-        float strokes = smoothstep(0.45, 0.95, fine.g) * smoothstep(0.0, 0.02, down) * exp(-down / (0.5 * tall)) * (0.9 - 0.45 * lit) * smoothstep(0.03, 0.22, high);
-        // the line of the crest, swelling and thinning like a brush's
-        float line = exp(-down / (0.0014 + 0.0032 * fine.r * (1.0 - 0.6 * t) * (1.0 - 0.4 * lit))) * (0.40 + 0.55 * broad.r);
-        float d = (wash + (0.34 * strokes + 0.55 * folds * smoothstep(0.03, 0.22, high)) * (1.0 - 0.8 * t) + 0.75 * line) * (1.0 + 0.45 * wet);
-        // its foot is lost in the mist, which lies unevenly; and what drifts in front of it hides more of it the farther off it is
-        d *= smoothstep(-0.02, 0.15 - 0.06 * t, up + 0.12 * (broad.r - 0.5)) * smoothstep(0.0, 0.03, high) * exp(-mist * (0.5 + 2.2 * t));
-        d *= mix(1.0, 0.26, pow(t, 0.75)) * frame.z;
-        vec3 ink = mix(near, far, t);
-        ink = mix(ink, stain, 0.75 * smoothstep(0.40, 0.72, texture2D(uBrush, q * 0.23 + 0.7).r) * (1.0 - 0.7 * t));
-        d = min(d, 1.7);
+    // What a range takes out of the light so far up from its foot; by night, the light it gives. It is one gradient, dense at the summits
+    // and gone in the mist before it comes to the foot, and it goes by the mass of the range: if it followed every summit, that would look like folds.
+    vec3 mountain (float x, float up, float high, float mass, float t, float wet, vec4 place, float mist) {
+        vec2 cloud = texture2D(uClouds, 0.3 * (vec2(x * frame.x, up) / place.y + place.xw)).gb;
+        float dense = exp(-pow(max(mass + 0.16 - up, 0.0) / (0.42 - 0.15 * t), 1.6));
+        float d = dense * (0.88 + 0.24 * cloud.x) * (1.0 + 0.35 * wet) * smoothstep(-0.03, 0.22 - 0.08 * t, up) * smoothstep(0.0, 0.03, high);
+        // the farther off, the paler; and what drifts in front of it hides more of it
+        d = min(d * exp(-1.7 * t - mist * (0.5 + 2.2 * t)) * frame.z, 1.7);
+        // where it thins out it turns to the second ink
+        vec3 ink = mix(mix(near, far, t), stain, min(1.1 * smoothstep(0.0, 0.8, 1.0 - dense) * (0.55 + 0.9 * cloud.y) * (1.0 - 0.35 * t), 1.0));
         if (night.x == 0.0) return exp(-d * ink);
-        // by night the ink is light on a black sheet: silver, brightest on the crests, or the colours of a film of oil
-        float shine = 1.0 - exp(-1.5 * d * d - 0.25 * d);
-        vec3 film = 0.5 + 0.5 * cos(6.2831853 * (0.7 * down / tall + 1.5 * broad.r + 0.16 * lit + 0.35 * t + vec3(0.0, 0.33, 0.67)));
+        // by night the ink is light on a black sheet, brightest along the outline: silver, or the colours of a film of oil
+        float down = max(high - up, 0.0), edge = exp(-down / (0.05 + 0.10 * t));
+        float shine = (1.0 - exp(-1.5 * d * d - 0.25 * d)) * mix(0.30 + 0.95 * edge, 0.55 + 0.70 * edge, night.y);
+        vec3 film = 0.5 + 0.5 * cos(6.2831853 * (0.7 * down / (high + 0.05) + 2.0 * cloud.x + 0.35 * t + vec3(0.0, 0.33, 0.67)));
         vec3 light = mix(vec3(0.80, 0.87, 0.97), 0.25 + 1.05 * film, night.y);
-        return mix(light, light * 1.6 * exp(-0.55 * ink), night.z) * shine * (1.0 + 0.5 * line + 0.5 * wet);
+        return mix(light, light * 1.6 * exp(-0.55 * ink), night.z) * shine * (1.0 + 0.5 * wet);
     }
 
     void main () {
         vec4 sheet = texture2D(uSheet, vUv);
         vec2 uv = vUv;
-        float shown = 1.0, glitter = 0.0;
+        float shown = 1.0, glitter = 0.0, haze = 0.0;
         if (water.x > 0.0) {
-            // a lake in front of the land, and the land once more in it, upside down: broken up by the ripples, the more the nearer they are, and paler
+            // a lake in front of the land, and the land once more in it, upside down: swaying on the swell, paler and softer, the more the nearer it is
             float deep = max(water.x - vUv.y, 0.0) / water.x;
             uv.y = abs(vUv.y - water.x) / water.y;
             if (vUv.y < water.x) {
                 vec2 q = vec2(vUv.x * frame.x, 1.0 / (0.12 + deep));
-                float swell = texture2D(uBrush, q * vec2(0.55, 0.30) + vec2(0.0, water.z)).r - 0.47, fine = texture2D(uBrush, q * vec2(1.7, 0.95) + vec2(0.3, 2.0 * water.z)).r - 0.47;
-                uv += vec2(0.020 / frame.x, 0.085) * (swell + 0.6 * fine) * (0.25 + deep) * (0.7 + water.w);
+                float swell = texture2D(uClouds, q * vec2(0.55, 0.30) + vec2(0.0, water.z)).g - 0.5, fine = texture2D(uClouds, q * vec2(1.7, 0.95) + vec2(0.3, 2.0 * water.z)).r - 0.47;
+                uv += vec2(0.020 / frame.x, 0.085) * (1.2 * swell + 0.15 * fine) * (0.25 + deep) * (0.7 + water.w);
                 uv.y = max(uv.y, 0.0);
-                shown = (0.72 - 0.42 * deep) * (1.0 - 0.8 * smoothstep(0.10, 0.17, fine + 0.10 * deep)) * smoothstep(0.0, 0.02, deep);
+                haze = 0.014 + 0.045 * deep;
+                shown = (0.72 - 0.42 * deep) * (1.0 - 0.38 * smoothstep(-0.08, 0.32, fine)) * smoothstep(0.0, 0.02, deep);
                 // and a path of light under the sun
                 float side = (vUv.x - sun.x) * frame.x / (sun.z * (0.8 + 0.9 * deep));
-                glitter = sun.w * exp(-side * side) * smoothstep(-0.02, 0.09, fine + 0.6 * swell) * smoothstep(0.0, 0.08, deep) * (1.0 - 0.6 * deep);
+                glitter = sun.w * exp(-side * side) * smoothstep(-0.26, 0.30, fine + 0.6 * swell) * smoothstep(0.0, 0.08, deep) * (1.0 - 0.6 * deep);
             }
         }
         float x = uv.x * frame.x, left = 1.0;
-        float mist = frame.w * texture2D(uMist, uv).r * (0.55 + 0.9 * texture2D(uBrush, vec2(x, uv.y * 1.6) * 0.42 + drift).r);
+        float mist = frame.w * texture2D(uMist, uv).r * (0.55 + 0.9 * texture2D(uClouds, vec2(x, uv.y * 1.6) * 0.42 + drift).r);
         vec3 sum = vec3(0.0);
         for (int i = 0; i < ${LAND.RANGES}; i++) {
-            vec4 r = range[i], h = texture2D(uRanges, vec2(uv.x, r.w));
-            float high = (h.r + h.g / 255.0) * ${LAND.TALLEST.toFixed(1)} * r.y, down = r.x + high - uv.y, v = h.b * 2.0 - 1.0, steep = v / (1.004 - abs(v));
-            float a = clamp(0.5 + down / (frame.y * sqrt(1.0 + steep * steep)), 0.0, 1.0) * place[i].z;
+            vec4 r = range[i], h = texture2D(uRanges, vec2(uv.x, (float(i) + 0.5) / ${(2 * LAND.RANGES).toFixed(1)}));
+            float tall = ${LAND.TALLEST.toFixed(1)} * r.y, high = (h.r + h.g / 255.0) * tall, up = uv.y - r.x, v = h.b * 2.0 - 1.0, steep = v / (1.004 - abs(v));
+            float soft = max(r.w + haze, 0.7 * frame.y), a = smoothstep(-soft, soft, (high - up) / sqrt(1.0 + steep * steep)) * place[i].z;
             if (a <= 0.0) continue;
-            sum += left * a * mountain(vec2(uv.x, r.w), max(down, 0.0), high, uv.y - r.x, clamp(r.z, 0.0, 1.0), h.a, place[i], mist);
+            vec4 m = texture2D(uRanges, vec2(uv.x, (float(i) + ${(LAND.RANGES + 0.5).toFixed(1)}) / ${(2 * LAND.RANGES).toFixed(1)}));
+            sum += left * a * mountain(uv.x, up, high, (m.r + m.g / 255.0) * tall, clamp(r.z, 0.0, 1.0), h.a, place[i], mist);
             left *= 1.0 - a;
             if (left < 0.01) break;
         }
         if (left > 0.0) {
-            // the sky: paper, the sun when it is up, and wild geese going by
+            // the sky: paper, the sun when it is up, which pales towards its lower edge, and wild geese going by. All this is far off, and as soft
             vec2 q = (uv - sun.xy) * vec2(frame.x, water.y);
             float geese = 0.0;
             for (int i = 0; i < ${LAND.GEESE}; i++) {
                 vec4 g = goose[i];
                 vec2 p = (uv - g.xy) * vec2(frame.x, water.y) / g.z;
                 float u = abs(p.x);
-                if (u < 1.0 && abs(p.y) < 1.4) geese = max(geese, clamp(0.5 + (0.03 + 0.12 * (1.0 - u) * (1.0 - u) - 0.8 * abs(p.y - u * (g.w + 0.5 * (1.0 - u)))) * g.z / frame.y, 0.0, 1.0));
+                if (u < 1.0 && abs(p.y) < 1.4) geese = max(geese, clamp(0.5 + (0.03 + 0.12 * (1.0 - u) * (1.0 - u) - 0.8 * abs(p.y - u * (g.w + 0.5 * (1.0 - u)))) * g.z / max(frame.y, 0.0024), 0.0, 1.0));
             }
             float off = length(q) - sun.z * (1.0 + 0.05 * (sheet.b - 0.5) + 0.02 * (sheet.r - 0.5));
-            float disc = clamp(0.5 - off / (frame.y * 1.6), 0.0, 1.0) * sun.w * exp(-mist);
-            if (night.x == 0.0) sum += left * exp(-CINNABAR * (0.85 + 0.35 * sheet.r) * disc - near * 0.7 * geese);
+            float disc = (1.0 - smoothstep(-1.0, 1.0, off / max(frame.y, 0.008 + haze))) * (0.18 + 0.82 * smoothstep(-1.1, 0.7, q.y / sun.z)) * sun.w * exp(-mist);
+            if (night.x == 0.0) sum += left * exp(-CINNABAR * (0.85 + 0.35 * sheet.r) * disc - near * 0.45 * geese);
             else sum += left * mix(vec3(0.98, 0.95, 0.86) * (0.80 + 0.35 * sheet.b) * disc + vec3(0.10, 0.12, 0.16) * exp(-4.0 * max(off, 0.0) / sun.z) * sun.w * (1.0 - disc), vec3(0.42, 0.46, 0.52) * (1.0 - 0.9 * disc), geese);      // the moon
         }
         gl_FragColor = vec4(night.x == 0.0 ? SHEET * (0.965 + 0.05 * sheet.g) * (0.985 + 0.03 * sheet.r) * mix(vec3(1.0), sum, shown) * exp(-CINNABAR * 0.75 * glitter)
@@ -6220,7 +6227,7 @@ const landSource = `
 `;
 
 const landPrograms = { state: 'none' };
-function landReady () { return programsReady(landPrograms, screenVertexSource, { brush: landBrushSource, land: landSource }); }
+function landReady () { return programsReady(landPrograms, screenVertexSource, { clouds: landCloudsSource, land: landSource }); }
 // Whether the picture is the landscape; and whether it is night there (see `night` in landSource).
 function landShows () { return !!land && land.on && landReady(); }
 function landNight () { return [SURFACES[config.MATERIAL] ? 1 : 0, config.MATERIAL === 'OIL' ? 1 : 0, config.MATERIAL_TINT]; }
@@ -6249,7 +6256,7 @@ function landMist (L) {
     return L.mist;
 }
 
-// LAND.COLUMNS x LAND.RANGES bytes x 4 as a texture: the one given, filled again, or a new one.
+// The bytes landPack wrote as a texture: the one given, filled again, or a new one.
 function landTexture (texture, bytes) {
     gl.activeTexture(gl.TEXTURE0);
     if (!texture) {
@@ -6258,28 +6265,28 @@ function landTexture (texture, bytes) {
         for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
     }
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, LAND.COLUMNS, LAND.RANGES, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, LAND.COLUMNS, 2 * LAND.RANGES, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
     return texture;
 }
 
 const landRange = new Float32Array(LAND.RANGES * 4), landPlace = new Float32Array(LAND.RANGES * 4), landGeese = new Float32Array(LAND.GEESE * 4);      // what the shader takes under those names
-let landBrush = null;
+let landClouds = null;
 // Paints a land: the ranges, their places and the geese as they stand in the three arrays above, and the rest from v (see landSource).
 function landPaint (target, v) {
     const { program, uniforms: u } = landPrograms.land, width = target == null ? gl.drawingBufferWidth : target.width, height = target == null ? gl.drawingBufferHeight : target.height;
     gl.disable(gl.BLEND);
-    if (!landBrush) {
-        landBrush = createFBO(LAND.BRUSH, LAND.BRUSH, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    if (!landClouds) {
+        landClouds = createFBO(LAND.CLOUDS, LAND.CLOUDS, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
-        gl.useProgram(landPrograms.brush.program);
-        blit(landBrush);
+        gl.useProgram(landPrograms.clouds.program);
+        blit(landClouds);
     }
     gl.useProgram(program);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, v.rows);
     gl.uniform1i(u.uRanges, 0);
-    gl.uniform1i(u.uBrush, landBrush.attach(1));
+    gl.uniform1i(u.uClouds, landClouds.attach(1));
     gl.uniform1i(u.uSheet, v.sheet.attach(2));
     gl.uniform1i(u.uMist, v.mist.attach(3));
     gl.uniform4fv(u['range[0]'], landRange);
@@ -6303,7 +6310,7 @@ function drawLand (target) {
     L.texture = landTexture(L.texture, landRows(L));
     L.ranges.forEach((range, i) => {
         const t = (i - L.travel) / (n - 1), zoom = landZoom(t);
-        landRange.set([landFoot(t), landTall(t), t, (i + 0.5) / n], i * 4);
+        landRange.set([landFoot(t), landTall(t), t, landBlur(t)], i * 4);
         landPlace.set([(0.5 - 0.5 / zoom + range.shift) * L.aspect + range.from * 7, zoom, range.show * stepUp(-0.125, -0.10, t), range.from * 3], i * 4);
     });
     // (above a lake everything is drawn together: what is in the sky has to come down with it)
@@ -6549,10 +6556,12 @@ function scrollLay (P, step) {
 
 // (all its ranges are up at once, so the near ones are lower than in the mode, or they would hide the others)
 const scrollTall = t => landTall(t) * (0.72 + 0.62 * t);
-// The heights of LAND.COLUMNS columns from `first` on, for the shader (see landRows).
-const scrollBytes = new Uint8Array(LAND.COLUMNS * LAND.RANGES * 4);
+// The heights of LAND.COLUMNS columns from `first` on, for the shader (see landPack). As many more on either side are worked out
+// with them, for where two tiles meet, what is smoothed has to be the same in both.
+const scrollBytes = landBytes();
 function scrollRows (lay, first, open) {
-    const N = LAND.COLUMNS, m = lay.ranges.length, sum = landSum, last = LAND.OUTLINE, { step, long } = lay;
+    const N = 3 * LAND.COLUMNS, m = lay.ranges.length, sum = landSum, last = LAND.OUTLINE, { step, long } = lay;
+    first -= LAND.COLUMNS;
     landWet.fill(0);
     lay.ranges.forEach(({ ground, hills }, i) => {
         const n = ground.length, from = (first + 0.5) * step, x = k => from + k * step;
@@ -6569,7 +6578,7 @@ function scrollRows (lay, first, open) {
         }
         // the land begins and ends in the mist (and where more is still to come it is only just rising)
         for (let k = 0; k < N; k++) sum[k] = Math.sqrt(Math.sqrt(sum[k])) * stepUp(-0.10, 0.30, x(k)) * stepUp(long + (open ? 0 : 0.10), long - (open ? 0.12 : 0.30), x(k));
-        landPack(scrollBytes, i, sum, landWet, scrollTall(i / (m - 1)) / step);
+        landPack(scrollBytes, i, i / (m - 1), scrollTall(i / (m - 1)), 1 / step, N, LAND.COLUMNS);
     });
     return scrollBytes;
 }
@@ -6588,7 +6597,7 @@ function scrollPaint (S, tile) {
     S.rows = landTexture(S.rows, scrollRows(lay, tile.first - SCROLL.EDGE, S.open));
     for (let i = 0; i < LAND.RANGES; i++) {
         const t = Math.min(1, i / (m - 1)), zoom = landZoom(t);
-        landRange.set([landFoot(t) + 0.02, scrollTall(t), t, (i + 0.5) / LAND.RANGES], i * 4);
+        landRange.set([landFoot(t) + 0.02, scrollTall(t), t, landBlur(t)], i * 4);
         landPlace.set([from / zoom + 1.7 * i, zoom, i < m ? 1 : 0, 0.61 * i], i * 4);
     }
     // the geese of the minute that is nearest to the middle of the tile
@@ -7743,7 +7752,7 @@ const RIGS = {
         },
     },
     // ---------------------------------------------------------------- SHANSHUI
-    // Mountains in ink on paper (see LANDSCAPE). A kick draws one up out of the near ranges and sends a wave
+    // Mountains in ink and mist (see LANDSCAPE). A kick draws one up out of the near ranges and sends a wave
     // along all of them; a snare puts up a group of steep pillars farther back. The farthest summits are the
     // notes, low ones to the left and high ones to the right, so a melody runs along the skyline. What is
     // sustained lifts the ground: the bass in front, the treble far off. On the drop the highest mountain of
@@ -8593,7 +8602,7 @@ const PRESETS = {
         HIGHLIGHTS: 0.6,
     },
     SHANSHUI: {
-        _trajectory: 'SHANSHUI',        // mountains in ink on paper, raised by the drums
+        _trajectory: 'SHANSHUI',        // mountains in ink and mist, raised by the drums
         _palette: { mode: 'SINGLE', singleHue: 0.53, singleRange: 0.06 },     // black ink with a breath of indigo (FULL: mineral blue and green)
         DENSITY_DISSIPATION: 0.9,       // the fluid is the mist, and lingers
         VELOCITY_DISSIPATION: 0.8,
