@@ -45,10 +45,17 @@ The installers for every system are built by GitHub Actions (`.github/workflows/
   for trying them
 - a merge into `main` that touches them, or a manual run (Actions → Apps → Run workflow): the draft release
   `v<version>`, with the version from `package.json`. Check it on GitHub's Releases page and click Publish: that
-  releases it and creates the tag. Once a version is published, later merges leave it alone; for the next release,
-  raise `version` here and in `mobile/package.json` (they must match)
+  releases it and creates the tag. Once a version is published, later merges leave it alone
 - a tag `v<version>` pushed by hand works too. (The tag that publishing a release creates starts the workflow
   again; it sees the release is out and builds nothing.)
+
+For the next release, raise the version in all of these, and write what is new in `release-notes/<version>.md`, which
+goes on the release page:
+
+- `package.json` here and in `../mobile` (they must match): `npm version <version> --no-git-tag-version` in each folder
+- `../mobile/android/app/build.gradle`: `versionName`, and `versionCode` one higher
+- `../mobile/ios/App/App.xcodeproj/project.pbxproj`: `MARKETING_VERSION`, and `CURRENT_PROJECT_VERSION` one higher
+  (each stands there twice)
 
 ## Opening an unsigned build
 
@@ -88,4 +95,5 @@ input), and notarized when the Apple ID secrets are there too.
 - `build/` — icons (`icon.icns`, `icon.ico`, `icon.png`, made by `scripts/icons.py` from `icon-source.png`, a frame of
   the Vortex mode) and the Mac entitlements
 - `scripts/web.js` — the copy of the site; `scripts/icons.py` — the icons of both apps
+- `release-notes/` — what is new in each version, for the release page
 - `test/smoke.js` — the smoke test (`SWIRL_EXE=<executable> node test/smoke.js` tests a packaged build)

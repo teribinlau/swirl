@@ -243,6 +243,7 @@ jobs:
         with:
           sparse-checkout: |
             app/package.json
+            app/release-notes/
             mobile/package.json
             .github/scripts/draft-release.sh
           sparse-checkout-cone-mode: false
