@@ -1,7 +1,7 @@
 {
   "name": "swirl-app",
   "productName": "SWIRL",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "SWIRL — audio-reactive fluid, as a desktop app",
   "author": {

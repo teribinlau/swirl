@@ -48,9 +48,11 @@ else
     title="SWIRL $tag"
     row () { local f; f=$( (cd installers && ls -1 $2 2>/dev/null) | head -n 1 || true ); [ -z "$f" ] || echo "| $1 | \`$f\` |"; }
     android="Android"; ls installers/*-android-debug.apk > /dev/null 2>&1 && android="Android (debug build: no release key yet)"
+    news="app/release-notes/$version.md"        # what is new in this version, if someone wrote it down
     {
         echo "SWIRL $version — audio-reactive fluid, as an app. 声音驱动的流体，做成了应用。"
         echo
+        [ ! -f "$news" ] || { cat "$news"; echo; }
         echo "| | |"
         echo "|---|---|"
         row "macOS · Apple silicon" "*-mac-arm64.dmg"
@@ -65,6 +67,13 @@ else
         echo
         echo "**第一次打开**（未签名的版本）：macOS 先打开一次，再到「系统设置 → 隐私与安全性」点「仍要打开」；Windows 点「更多信息 → 仍要运行」；Android 允许安装这个来源的应用。"
         echo
+        # CI makes a new debug key for every debug build, and Android takes no update signed with another key
+        if [ "$android" != Android ]; then
+            echo "**Updating on Android**: uninstall the old version first; every debug build is signed anew, and Android does not install one over another. Settings saved in the app go with it. On a computer, install over the old version: the settings stay."
+            echo
+            echo "**从旧版更新**：Android 要先卸载旧版再装，因为每个测试包的签名都不同，系统不让直接覆盖；App 里存的设置会一起删掉。电脑上直接覆盖安装，设置会保留。"
+            echo
+        fi
         echo "https://swirl.ilililab.de"
     } > notes.md
 fi

@@ -41,7 +41,8 @@ from the same frame of the Vortex mode as the desktop icon).
 
 ## Android: an APK to download
 
-A debug APK installs on any phone that allows apps from unknown sources (Android asks the first time). For a release
+A debug APK installs on any phone that allows apps from unknown sources (Android asks the first time), but not over an
+older one from CI: each run there signs with a new debug key, so the old app has to be uninstalled first. For a release
 APK, make a signing key once and keep it safe: every update has to be signed with the same key.
 
 ```bash
